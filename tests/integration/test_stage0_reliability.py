@@ -30,6 +30,7 @@ from app.infrastructure.database.database import Database
 from app.infrastructure.llm.base import LLMInvalidResponseError, LLMUnavailableError
 from app.infrastructure.llm.openai_adapter import OpenAIProvider
 from app.main import create_app
+from tests.auth_helpers import login
 
 
 class FailingProvider:
@@ -199,6 +200,7 @@ def test_analyzing_status_is_committed_before_model_call(tmp_path):
     provider = ReadingProvider(db_path)
     app = create_app(_settings(db_path), llm_provider=provider)
     with TestClient(app) as client:
+        login(client)
         order_id = client.post("/api/v1/orders", json=_payload()).json()["id"]
         response = client.post(f"/api/v1/orders/{order_id}/analyze", json={})
 
@@ -213,6 +215,7 @@ def test_crashed_analysis_is_retried_not_marked_done(tmp_path):
     db_path = tmp_path / "crash.db"
     app = create_app(_settings(db_path), llm_provider=FailingProvider(RuntimeError("boom")))
     with TestClient(app, raise_server_exceptions=False) as client:
+        login(client)
         order_id = client.post("/api/v1/orders", json=_payload()).json()["id"]
         crashed = client.post(f"/api/v1/orders/{order_id}/analyze", json={})
         # Провод умер, но база осталась: заявка видна и снова берётся в разбор.
@@ -243,6 +246,7 @@ def test_duplicate_post_returns_same_order(tmp_path):
     db_path = tmp_path / "dup.db"
     app = create_app(_settings(db_path))
     with TestClient(app) as client:
+        login(client)
         first = client.post("/api/v1/orders", json=_payload())
         second = client.post("/api/v1/orders", json=_payload())
         listed = client.get("/api/v1/orders").json()
@@ -299,6 +303,7 @@ def test_failed_analysis_is_visible_and_picked_for_retry(tmp_path):
         llm_provider=FailingProvider(LLMUnavailableError("Провайдер LLM недоступен: 429")),
     )
     with TestClient(app) as client:
+        login(client)
         order_id = client.post("/api/v1/orders", json=_payload()).json()["id"]
         analyzed = client.post(f"/api/v1/orders/{order_id}/analyze", json={})
         failed_list = client.get("/api/v1/orders", params={"status": "analysis_failed"}).json()
@@ -319,6 +324,7 @@ def test_invalid_json_still_goes_to_human_not_to_retry(tmp_path):
         llm_provider=FailingProvider(LLMInvalidResponseError("не json")),
     )
     with TestClient(app) as client:
+        login(client)
         order_id = client.post("/api/v1/orders", json=_payload()).json()["id"]
         analyzed = client.post(f"/api/v1/orders/{order_id}/analyze", json={})
 
@@ -330,6 +336,7 @@ def test_audit_masks_secrets_by_value_and_by_name(tmp_path):
     error = "Провайдер вернул 401: Authorization: Bearer sk-live1234567890, token=abcdef123456"
     app = create_app(_settings(db_path), llm_provider=FailingProvider(LLMUnavailableError(error)))
     with TestClient(app) as client:
+        login(client)
         order_id = client.post("/api/v1/orders", json=_payload()).json()["id"]
         client.post(f"/api/v1/orders/{order_id}/analyze", json={})
         rows = client.get("/api/v1/audit", params={"page_size": 50}).json()

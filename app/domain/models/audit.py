@@ -24,6 +24,9 @@ class AuditRun:
     id: int | None = None
     action: str = ""
     order_id: int | None = None
+    user_id: int | None = None
+    # Имя автора на момент действия: у ключа машины пользователя нет, только имя ключа.
+    actor: str | None = None
     input: str | None = None
     output: str | None = None
     status: str = AuditStatus.SUCCESS.value

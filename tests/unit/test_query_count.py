@@ -13,8 +13,9 @@ from sqlalchemy import event
 
 from app.config import Settings
 from app.main import create_app
+from tests.auth_helpers import login
 
-SHOWCASE_BASELINE = 6  # замер 27.11.2026: витрина, 1 заказ и 15 заказов -> по 6 запросов
+SHOWCASE_BASELINE = 7  # 6 запросов витрины + 1 на проверку токена (этап 1)
 
 
 def _queries_with(client, method: str, url: str, **kwargs) -> int:
@@ -57,6 +58,7 @@ def _fresh_client():
     )
     client = TestClient(create_app(settings))
     client.__enter__()
+    login(client)
     return client
 
 

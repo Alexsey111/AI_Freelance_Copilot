@@ -24,9 +24,16 @@ AUDIT_STATUS_LABELS = {"success": "успех", "review": "на проверке
 REVIEW_STATUS_LABELS = {"pending": "ожидает решения", "approved": "подтверждён", "rejected": "отклонён"}
 
 
-@st.cache_resource
-def get_client() -> ApiClient:
-    return ApiClient()
+def get_client(token: str | None = None) -> ApiClient:
+    """Клиент с токеном текущей сессии. Кэшировать нельзя: после входа и выхода
+    токен меняется, а кэш вернул бы старый клиент — интерфейс «забыл» бы новый вход."""
+    if token is None:
+        token = st.session_state.get("auth_token", "")
+    return ApiClient(token=token or "")
+
+
+def current_user() -> dict | None:
+    return st.session_state.get("auth_user")
 
 
 def api_guard(callable_, *args, **kwargs):

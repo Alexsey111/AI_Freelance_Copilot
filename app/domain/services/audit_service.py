@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from app.domain.actor import current_principal
 from app.domain.models.audit import AuditRun, AuditStatus
 
 # Поля, которые маскируются по имени (ключи не логируем никогда).
@@ -107,7 +108,15 @@ class AuditService:
         error: str | None = None,
         duration_ms: int | None = None,
         order_id: int | None = None,
+        user_id: int | None = None,
+        actor: str | None = None,
     ) -> AuditRun:
+        # Автор: явный аргумент (вход/выход, CLI) или тот, кто пришёл с запросом.
+        principal = current_principal()
+        if user_id is None and principal is not None:
+            user_id = principal.user_id
+        if actor is None and principal is not None:
+            actor = principal.username
         return self.audit.add(
             AuditRun(
                 action=action,
@@ -117,5 +126,7 @@ class AuditService:
                 status=status,
                 error=mask_secrets(error) if error else error,
                 duration_ms=duration_ms,
+                user_id=user_id,
+                actor=actor,
             )
         )

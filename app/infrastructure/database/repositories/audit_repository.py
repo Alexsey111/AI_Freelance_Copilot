@@ -15,6 +15,8 @@ def _to_domain(model: AuditRunModel) -> AuditRun:
         id=model.id,
         action=model.action,
         order_id=model.order_id,
+        user_id=model.user_id,
+        actor=model.actor,
         input=model.input,
         output=model.output,
         status=model.status,
@@ -32,6 +34,8 @@ class AuditRepository:
         model = AuditRunModel(
             action=run.action,
             order_id=run.order_id,
+            user_id=run.user_id,
+            actor=run.actor,
             input=run.input,
             output=run.output,
             status=run.status,

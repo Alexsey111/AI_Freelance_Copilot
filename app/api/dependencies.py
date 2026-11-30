@@ -13,6 +13,7 @@ from fastapi import Depends, HTTPException, Request
 from app.config import Settings, get_settings
 from app.domain.services.analysis_service import AnalysisService
 from app.domain.services.audit_service import AuditService
+from app.domain.services.auth_service import AuthService
 from app.domain.services.metrics_service import MetricsService
 from app.domain.services.order_service import OrderService
 from app.domain.services.review_service import ReviewService
@@ -20,9 +21,11 @@ from app.infrastructure.database.database import Database
 from app.infrastructure.database.repositories import (
     AnalysisRepository,
     AuditRepository,
+    AuthRepository,
     OrderRepository,
     ProfileRepository,
     RunRepository,
+    UserRepository,
 )
 
 
@@ -97,3 +100,14 @@ def get_review_service(session=Depends(get_session)) -> ReviewService:
 
 def get_metrics_service(session=Depends(get_session)) -> MetricsService:
     return MetricsService(OrderRepository(session), AnalysisRepository(session), AuditRepository(session))
+
+
+def get_auth_service(
+    session=Depends(get_session), settings: Settings = Depends(get_app_settings)
+) -> AuthService:
+    return AuthService(
+        UserRepository(session),
+        AuthRepository(session),
+        settings,
+        audit=AuditService(AuditRepository(session)),
+    )

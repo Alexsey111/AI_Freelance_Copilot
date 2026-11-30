@@ -93,6 +93,17 @@ Backend поднимется на `http://127.0.0.1:8000`, документац�
 уходит не в это приложение и возвращается `{"detail":"Not Found"}`.
 База SQLite создаётся автоматически в `data/app.db`, профиль исполнителя — тоже.
 
+**Вход обязателен.** При первом запуске сервер создаёт администратора `admin` и кладёт его
+пароль в `data/first-admin-password.txt` (файл в `.gitignore`). Панель без входа показывает
+только форму входа, API без токена отвечает `401` — кроме `/api/v1/health`. Как завести людей,
+выдать ключ агенту и сменить пароль — `docs/ДОСТУП.md`.
+
+```bash
+# пример: войти и получить токен (пароль возьмите из data/first-admin-password.txt)
+curl -s -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" -d '{"username":"admin","password":"<пароль>"}'
+```
+
 ### 4. Демонстрационные данные (необязательно, но удобно для защиты)
 
 ```bash
@@ -136,7 +147,11 @@ Backend — `http://127.0.0.1:8000`, панель — `http://127.0.0.1:8501`, �
 | `LLM_TEMPERATURE` | `0.0` | температура генерации: анализ должен быть воспроизводимым |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | строка подключения; для демо-прогона удобно `sqlite:///./artifacts/demo.db` |
 | `BACKEND_URL` | `http://127.0.0.1:8000` | адрес backend для панели Streamlit |
-| `APP_ENV` | `development` | окружение, попадает в `/api/v1/health` |
+| `APP_ENV` | `development` | окружение, попадает в `/api/v1/health`; `production` выключает `/docs` и `/openapi.json` |
+| `AUTH_BOOTSTRAP_USERNAME` | `admin` | логин первого администратора |
+| `AUTH_BOOTSTRAP_PASSWORD` | — | пароль первого администратора; пусто — генерируется в `data/first-admin-password.txt` |
+| `AUTH_SESSION_HOURS` | `12` | сколько живёт сессия входа |
+| `CORS_ORIGINS` | `http://127.0.0.1:8501,http://localhost:8501,http://127.0.0.1:8000,null` | откуда браузеру/окну разрешены запросы (`null` — окно Electron) |
 | `APP_NAME` | `AI Freelance Copilot` | имя приложения в `/api/v1/health` |
 | `LOG_LEVEL` | `INFO` | уровень логирования |
 | `DB_ECHO` | `false` | печатать SQL-запросы (отладка) |
@@ -166,6 +181,17 @@ curl -s http://127.0.0.1:8000/api/v1/health
 `"is_live": true` означает, что включён **реальный** провайдер и каждый анализ тратит деньги.
 
 ## Примеры запросов (curl)
+
+Все запросы, кроме `GET /health` и `POST /auth/login`, требуют вход: заголовок
+`Authorization: Bearer <токен>` (человек) или `X-Api-Key: <ключ>` (машина). Без них — `401`.
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"<из data/first-admin-password.txt>"}' \
+  | python -c "import json,sys;print(json.load(sys.stdin)['access_token'])")
+AUTH="Authorization: Bearer $TOKEN"
+```
 
 **1. Создать заказ (точка 1 — вход контура).**
 

@@ -86,9 +86,31 @@ class Settings(BaseSettings):
     # 127.0.0.1, а не localhost: см. комментарий в frontend/streamlit/api_client.py
     backend_url: str = "http://127.0.0.1:8000"
 
+    # --- Доступ (этап 1) ---
+    # Первый администратор создаётся при старте, если пользователей ещё нет.
+    # Пароль из настройки нужен для установки без человека; если пусто — пароль
+    # генерируется и пишется в data/first-admin-password.txt.
+    auth_bootstrap_username: str = "admin"
+    auth_bootstrap_password: str | None = None
+    # Сколько живёт сессия входа в часах. Короткая — меньше вреда от чужого ноутбука.
+    auth_session_hours: float = 12.0
+    # Разрешённые origin для браузера. `null` — локальное окно Electron (file://).
+    cors_origins: str = (
+        "http://127.0.0.1:8501,http://localhost:8501,http://127.0.0.1:8000,null"
+    )
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
     @property
     def is_test(self) -> bool:
         return self.app_env.lower() in {"test", "testing"}
+
+    @property
+    def is_production(self) -> bool:
+        """/docs и /openapi.json в рабочей установке выключены (этап 1)."""
+        return self.app_env.lower() in {"production", "prod"}
 
 
 @lru_cache(maxsize=1)

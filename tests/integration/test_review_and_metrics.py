@@ -114,7 +114,10 @@ def test_audit_actions_summary(client, sample_payload):
     assert summary["actions"]["create_order"] == 1
     assert summary["actions"]["analyze_order"] == 1
     assert summary["statuses"]["review"] >= 0
-    assert summary["total"] == 2
+    # Вход администратора тоже пишется в аудит (этап 1), поэтому считаем только
+    # действия над заказом, а не всё подряд.
+    assert summary["actions"]["login"] >= 1
+    assert summary["actions"]["create_order"] + summary["actions"]["analyze_order"] == 2
 
 
 def test_health_and_profile(client):

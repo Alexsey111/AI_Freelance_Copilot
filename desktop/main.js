@@ -214,8 +214,20 @@ async function createWindow() {
   routeExternalLinks(win);
   if (state.maximized) win.maximize();
 
+  // Ключ машины для ядра: переменная окружения главнее файла рядом с окном.
+  // Ключ в git не попадает (api-key.txt в .gitignore): его выдают командой
+  // `python -m app.cli api-key create --name desktop`.
+  let apiKey = process.env.ORDERS_API_KEY || '';
+  if (!apiKey) {
+    try {
+      apiKey = fs.readFileSync(path.join(__dirname, 'api-key.txt'), 'utf8').trim();
+    } catch (_) {
+      apiKey = '';
+    }
+  }
+
   await win.loadFile(path.join(__dirname, 'ui', 'index.html'), {
-    search: `?api=${encodeURIComponent(baseUrl)}`,
+    search: `?api=${encodeURIComponent(baseUrl)}&key=${encodeURIComponent(apiKey)}`,
   });
 
   win.once('ready-to-show', () => win.show());

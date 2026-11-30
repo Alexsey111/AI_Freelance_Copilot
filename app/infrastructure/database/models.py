@@ -114,6 +114,74 @@ class ProfileModel(Base):
         return f"<ProfileModel id={self.id} name={self.name!r}>"
 
 
+class UserModel(Base):
+    """users — люди, которые работают в системе (миграция 0013).
+
+    Роль определяет, что человеку можно: viewer читает, manager принимает решения,
+    admin управляет пользователями, ключами и правилами. Пароль — только Argon2id.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    display_name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), default="viewer", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debug helper
+        return f"<UserModel id={self.id} username={self.username!r} role={self.role!r}>"
+
+
+class AuthSessionModel(Base):
+    """auth_sessions — вход по логину и паролю (миграция 0013).
+
+    Хранится только SHA-256 токена: по базе нельзя войти. Отзыв сессии — `revoked_at`,
+    деактивация пользователя проверяется на каждом запросе.
+    """
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def __repr__(self) -> str:  # pragma: no cover - debug helper
+        return f"<AuthSessionModel id={self.id} user_id={self.user_id}>"
+
+
+class ApiKeyModel(Base):
+    """api_keys — доступ машина-машина: агент, n8n, окно (миграция 0013).
+
+    Ключ показывается один раз при создании; в базе — SHA-256. Роль ограничивает,
+    что может делать агент: обычно manager (разбирать, отвечать), не admin.
+    """
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    role: Mapped[str] = mapped_column(String(16), default="manager", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def __repr__(self) -> str:  # pragma: no cover - debug helper
+        return f"<ApiKeyModel id={self.id} name={self.name!r} active={self.is_active}>"
+
+
 class AnalysisModel(Base):
     """analyses --- результат ИИ-анализа заказа (ТЗ §7)."""
 
@@ -177,6 +245,11 @@ class AuditRunModel(Base):
     run_id: Mapped[int | None] = mapped_column(
         ForeignKey("runs.id"), nullable=True, index=True
     )
+    # Автор действия (миграция 0013): человек или ключ машины. NULL — записи до входа.
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True, index=True
+    )
+    actor: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     __table_args__ = (

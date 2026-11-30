@@ -22,15 +22,24 @@ class ApiError(RuntimeError):
 
 
 class ApiClient:
-    def __init__(self, base_url: str | None = None, timeout: float = 120.0) -> None:
+    def __init__(
+        self, base_url: str | None = None, timeout: float = 120.0, token: str = ""
+    ) -> None:
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
+        # Токен входа. Без него API отвечает 401 — это и есть защита от «открытой панели».
+        self.token = token
 
     # --- низкий уровень ---
     def _request(self, method: str, path: str, **kwargs) -> Any:
         url = f"{self.base_url}{path}"
+        headers = dict(kwargs.pop("headers", {}) or {})
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
         try:
-            response = requests.request(method, url, timeout=self.timeout, **kwargs)
+            response = requests.request(
+                method, url, timeout=self.timeout, headers=headers, **kwargs
+            )
         except requests.RequestException as exc:
             raise ApiError(
                 f"Backend недоступен по адресу {self.base_url}. "
@@ -44,6 +53,8 @@ class ApiClient:
                 detail = payload.get("detail") or payload
             except Exception:  # noqa: BLE001
                 detail = response.text[:300]
+            if response.status_code == 401 and self.token:
+                detail = f"{detail} — сессия истекла, войдите заново"
             raise ApiError(f"HTTP {response.status_code}: {detail}", response.status_code)
         if not response.content:
             return None
@@ -109,3 +120,37 @@ class ApiClient:
 
     def update_skills(self, profile_id: int, skills: list[str]) -> dict:
         return self._request("POST", f"/api/v1/profiles/{profile_id}/skills", json={"skills": skills})
+
+    # --- вход и доступ (этап 1) ---
+    def login(self, username: str, password: str) -> dict:
+        return self._request(
+            "POST", "/api/v1/auth/login", json={"username": username, "password": password}
+        )
+
+    def logout(self) -> dict | None:
+        return self._request("POST", "/api/v1/auth/logout")
+
+    def me(self) -> dict:
+        return self._request("GET", "/api/v1/auth/me")
+
+    def list_users(self) -> list[dict]:
+        return self._request("GET", "/api/v1/users")
+
+    def create_user(self, payload: dict) -> dict:
+        return self._request("POST", "/api/v1/users", json=payload)
+
+    def update_user(self, user_id: int, payload: dict) -> dict:
+        return self._request("PATCH", f"/api/v1/users/{user_id}", json=payload)
+
+    def reset_password(self, user_id: int, password: str | None = None) -> dict:
+        body = {"password": password} if password else {}
+        return self._request("POST", f"/api/v1/users/{user_id}/password", json=body)
+
+    def list_api_keys(self) -> list[dict]:
+        return self._request("GET", "/api/v1/api-keys")
+
+    def create_api_key(self, name: str, role: str) -> dict:
+        return self._request("POST", "/api/v1/api-keys", json={"name": name, "role": role})
+
+    def revoke_api_key(self, key_id: int) -> dict:
+        return self._request("DELETE", f"/api/v1/api-keys/{key_id}")

@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.infrastructure.sources.parsing import parse_kwork
-from app.main import app
+from tests.auth_helpers import login
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "kwork_cards.json"
 
@@ -74,8 +74,9 @@ def test_мусор_не_становится_заказом() -> None:
     assert parse_kwork(["<div class='want-card'>пустая оболочка</div>"]) == []
 
 
-def test_api_принимает_карточки_из_окна(cards: list[str]) -> None:
+def test_api_принимает_карточки_из_окна(app, cards: list[str]) -> None:
     with TestClient(app) as client:
+        login(client)
         response = client.post("/api/v1/sources/ingest", json={"source": "kwork", "cards": cards})
         assert response.status_code == 200
         body = response.json()
@@ -89,9 +90,10 @@ def test_api_принимает_карточки_из_окна(cards: list[str])
         assert again["unchanged"] == 4
 
 
-def test_kwork_не_тянется_загрузкой_страницы() -> None:
+def test_kwork_не_тянется_загрузкой_страницы(app) -> None:
     """Ленту Kwork нельзя получить запросом: об этом говорится прямо, а не «заказов нет»."""
     with TestClient(app) as client:
+        login(client)
         response = client.post("/api/v1/sources/refresh", json={"source": "kwork"})
         assert response.status_code == 409
         assert "браузер" in response.json()["detail"]
@@ -101,7 +103,8 @@ def test_kwork_не_тянется_загрузкой_страницы() -> None
         assert [item["source"] for item in items] == ["flru", "freelance_ru"]
 
 
-def test_браузерный_разбор_не_принимает_чужие_источники(cards: list[str]) -> None:
+def test_браузерный_разбор_не_принимает_чужие_источники(app, cards: list[str]) -> None:
     with TestClient(app) as client:
+        login(client)
         response = client.post("/api/v1/sources/ingest", json={"source": "flru", "cards": cards})
         assert response.status_code == 422

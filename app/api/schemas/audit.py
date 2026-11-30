@@ -11,6 +11,8 @@ class AuditRunOut(BaseModel):
     id: int
     action: str
     order_id: int | None = None
+    user_id: int | None = None
+    actor: str | None = None
     input: str | None = None
     output: str | None = None
     status: str

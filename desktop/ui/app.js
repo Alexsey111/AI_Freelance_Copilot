@@ -25,8 +25,11 @@ const state = {
 const $ = (id) => document.getElementById(id);
 
 async function api(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  const key = (window.desktop && window.desktop.apiKey) || '';
+  if (key) headers['X-Api-Key'] = key;
   const response = await fetch(`${API}/api/v1${path}`, {
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     ...options,
   });
   if (!response.ok) {

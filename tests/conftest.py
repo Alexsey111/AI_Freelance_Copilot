@@ -17,9 +17,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("APP_ENV", "test")
+# Первый администратор в тестах создаётся с известным паролем: иначе bootstrap
+# сгенерирует случайный и тесты не смогут войти.
+os.environ.setdefault("AUTH_BOOTSTRAP_PASSWORD", "test-password-123")
 
 from app.config import Settings  # noqa: E402
 from app.main import create_app  # noqa: E402
+from tests.auth_helpers import login  # noqa: E402
 
 
 @pytest.fixture()
@@ -42,7 +46,22 @@ def app(settings):
 
 @pytest.fixture()
 def client(app) -> TestClient:
+    """Клиент администратора: все прежние тесты работают от имени владельца."""
     with TestClient(app) as test_client:
+        login(test_client)
+        yield test_client
+
+
+@pytest.fixture()
+def viewer_client(app, client) -> TestClient:
+    """Клиент наблюдателя: читает, но менять ничего не может."""
+    with TestClient(app) as test_client:
+        test_client.post(
+            "/api/v1/users",
+            json={"username": "viewer-test", "role": "viewer", "password": "viewer-pass-123"},
+            headers=client.headers,
+        )
+        login(test_client, "viewer-test", "viewer-pass-123")
         yield test_client
 
 

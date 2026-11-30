@@ -40,3 +40,11 @@ desktop/package-lock.json
 # Копии .env с секретами не коммитим и не оставляем в папке
 .env.*
 !.env.example
+
+# Доступ (этап 1): файл первого пароля и ключ окна/агента не коммитим.
+data/first-admin-password.txt
+desktop/api-key.txt
+
+# WAL-файлы живой базы: появляются при работе, не артефакт кода
+data/*.db-wal
+data/*.db-shm
