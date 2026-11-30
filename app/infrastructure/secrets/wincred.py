@@ -16,8 +16,10 @@ import ctypes
 import sys
 from ctypes import POINTER, Structure, byref, c_uint32, c_void_p, c_wchar_p
 
-CREDENTIAL_TARGET = "AIFreelanceCopilot/llm_api_key"
-CREDENTIAL_USERNAME = "llm_api_key"
+from app.infrastructure.secrets.constants import (  # noqa: F401 (реэкспорт для CLI)
+    CREDENTIAL_TARGET,
+    CREDENTIAL_USERNAME,
+)
 
 CRED_TYPE_GENERIC = 1
 CRED_PERSIST_LOCAL_MACHINE = 2
