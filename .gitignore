@@ -36,3 +36,7 @@ docs/video-demo-90s.md
 # Окно на Electron: зависимости не храним, их ставит npm
 node_modules/
 desktop/package-lock.json
+
+# Копии .env с секретами не коммитим и не оставляем в папке
+.env.*
+!.env.example

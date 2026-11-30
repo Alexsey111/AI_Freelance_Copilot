@@ -6,6 +6,7 @@ from app.config import Settings, get_settings
 from app.infrastructure.llm.base import LLMError
 from app.infrastructure.llm.mock_adapter import MockProvider
 from app.infrastructure.llm.openai_adapter import OpenAIProvider
+from app.infrastructure.secrets import resolve_llm_api_key
 
 
 def build_llm_provider(
@@ -29,9 +30,10 @@ def build_llm_provider(
             min_description_chars=settings.min_description_chars,
         )
     if name in {"openai", "ollama", "deepseek", "proxyapi", "custom", "openai_compatible"}:
+        api_key = overrides.pop("api_key", None) or resolve_llm_api_key(settings)
         return OpenAIProvider(
             model=overrides.pop("model", settings.llm_model),
-            api_key=overrides.pop("api_key", settings.llm_api_key),
+            api_key=api_key,
             base_url=overrides.pop("base_url", settings.llm_base_url),
             timeout_s=overrides.pop("timeout_s", settings.llm_timeout_s),
             temperature=overrides.pop("temperature", settings.llm_temperature),

@@ -95,6 +95,9 @@ class ProviderOut(BaseModel):
         description="Что делать, если активен не тот провайдер (как переключиться на реальный LLM)",
     )
     warning: str | None = None
+    # Откуда взят ключ модели: env | credential_manager | none | unavailable.
+    # Само значение не выводится никогда.
+    api_key_source: str | None = None
 
 
 class HealthOut(BaseModel):

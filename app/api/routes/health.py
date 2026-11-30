@@ -12,6 +12,7 @@ from app.api.schemas.profiles import ProfileOut, ProfileSkillsUpdate, ProfileUpd
 from app.config import Settings
 from app.infrastructure.database.repositories import ProfileRepository
 from app.infrastructure.llm.base import PROMPT_VERSION
+from app.infrastructure.secrets import llm_api_key_source
 
 router = APIRouter(tags=["system"])
 
@@ -50,6 +51,7 @@ def health(
                     "переменных окружения не видит."
                 )
             ),
+            api_key_source=llm_api_key_source(settings),
         ),
     )
 
