@@ -54,21 +54,25 @@ def login_screen() -> None:
     )
 
 
+# Навигация объявляется всегда, до проверки входа: иначе Streamlit показывает в боковой
+# панели имена файлов из pages/ (включая закрытые) и создаёт ощущение поломки. Сами страницы
+# до входа не выполняются — ниже стоит st.stop().
+nav_pages = [
+    st.Page(PAGES_DIR / "overview.py", title="Обзор", icon=":material/dashboard:", default=True),
+    st.Page(PAGES_DIR / "orders.py", title="Заказы", icon=":material/list:"),
+    st.Page(PAGES_DIR / "order_detail.py", title="Карточка заказа", icon=":material/description:"),
+    st.Page(PAGES_DIR / "review.py", title="Требуют проверки", icon=":material/warning:"),
+    st.Page(PAGES_DIR / "audit.py", title="Аудит и ошибки", icon=":material/history:"),
+    st.Page(PAGES_DIR / "metrics.py", title="Метрики и экономика", icon=":material/insights:"),
+]
+if (current_user() or {}).get("role") == "admin":
+    nav_pages.append(st.Page(PAGES_DIR / "users.py", title="Пользователи", icon=":material/group:"))
+
+navigation = st.navigation(nav_pages)
+
 if not st.session_state.get("auth_token"):
     login_screen()
     st.stop()
-
-navigation = st.navigation(
-    [
-        st.Page(PAGES_DIR / "overview.py", title="Обзор", icon=":material/dashboard:", default=True),
-        st.Page(PAGES_DIR / "orders.py", title="Заказы", icon=":material/list:"),
-        st.Page(PAGES_DIR / "order_detail.py", title="Карточка заказа", icon=":material/description:"),
-        st.Page(PAGES_DIR / "review.py", title="Требуют проверки", icon=":material/warning:"),
-        st.Page(PAGES_DIR / "audit.py", title="Аудит и ошибки", icon=":material/history:"),
-        st.Page(PAGES_DIR / "metrics.py", title="Метрики и экономика", icon=":material/insights:"),
-        st.Page(PAGES_DIR / "users.py", title="Пользователи", icon=":material/group:"),
-    ]
-)
 
 with st.sidebar:
     st.caption("AI Freelance Copilot · MVP")
