@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.domain.models.analysis import Recommendation
@@ -34,6 +35,7 @@ def _to_domain(model: OrderModel) -> Order:
         estimated_hours=model.estimated_hours,
         accepted_at=model.accepted_at,
         deadline_at=model.deadline_at,
+        analysis_attempts=int(model.analysis_attempts or 0),
     )
 
 
@@ -45,7 +47,20 @@ class OrderRepository:
 
     # --- запись ---
     def add(self, order: Order, raw_input: dict | None = None) -> Order:
-        model = OrderModel(
+        return self.add_idempotent(order, raw_input=raw_input)[0]
+
+    def add_idempotent(
+        self, order: Order, raw_input: dict | None = None
+    ) -> tuple[Order, bool]:
+        """Вставляет заявку; повтор по (source, external_id) возвращает существующую.
+
+        Проверка «до вставки» в сервисе остаётся, но она не защищает от гонки: два
+        одновременных POST проходят её оба. Настоящая защита — UNIQUE-индекс, а вставка
+        идёт одним оператором `INSERT ... ON CONFLICT DO NOTHING`: без исключения и без
+        отката всей транзакции запроса (savepoint в pysqlite ненадёжен). Возвращаем флаг
+        `created`, чтобы аудит не врал «создано», когда это был повтор.
+        """
+        values = dict(
             external_id=order.external_id,
             source=order.source,
             title=order.title,
@@ -68,10 +83,52 @@ class OrderRepository:
             # иначе «висит дольше суток» будет считаться не с того момента.
             queued_at=utcnow() if order.needs_review else None,
         )
+        if self._dialect_name() == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+            stmt = (
+                sqlite_insert(OrderModel)
+                .values(**values)
+                .on_conflict_do_nothing(index_elements=["source", "external_id"])
+                .returning(OrderModel.id)
+            )
+            new_id = self.session.execute(stmt).scalar_one_or_none()
+            if new_id is None:
+                existing = (
+                    self.find_by_external(order.source, order.external_id)
+                    if order.external_id
+                    else None
+                )
+                if existing is None:  # конфликт не по бизнес-ключу — это настоящая ошибка
+                    raise RuntimeError(
+                        "Вставка заявки отклонена, но дубль по (source, external_id) не найден"
+                    )
+                return existing, False
+            model = self.session.get(OrderModel, new_id)
+            self.session.refresh(model)
+            return _to_domain(model), True
+
+        # Не-SQLite (PostgreSQL на будущее): обычная вставка, гонку ловит UNIQUE.
+        model = OrderModel(**values)
         self.session.add(model)
-        self.session.flush()
+        try:
+            self.session.flush()
+        except IntegrityError:
+            self.session.rollback()
+            existing = (
+                self.find_by_external(order.source, order.external_id)
+                if order.external_id
+                else None
+            )
+            if existing is None:
+                raise
+            return existing, False
         self.session.refresh(model)
-        return _to_domain(model)
+        return _to_domain(model), True
+
+    def _dialect_name(self) -> str:
+        bind = self.session.get_bind()
+        return getattr(getattr(bind, "dialect", None), "name", "") or ""
 
     def save(self, order: Order) -> Order:
         """Обновляет изменяемые поля заказа, не трогая статус и решение человека.
@@ -92,6 +149,29 @@ class OrderRepository:
         self.session.flush()
         self.session.refresh(model)
         return _to_domain(model)
+
+    def mark_analysis_started(self, order_id: int) -> int:
+        """Статус `analyzing` + счётчик попыток. Возвращает номер попытки.
+
+        Вызывается до await на модели: транзакция закрывается в сервисе сразу после,
+        поэтому второй писатель не ждёт весь вызов, а упавший процесс оставляет след
+        «пытались разобрать», а не «заявка новая».
+        """
+        model = self.session.get(OrderModel, order_id)
+        if model is None:
+            return 0
+        model.status = OrderStatus.ANALYZING.value
+        model.analysis_attempts = int(model.analysis_attempts or 0) + 1
+        model.updated_at = utcnow()
+        self.session.flush()
+        return model.analysis_attempts
+
+    def reset_analysis_attempts(self, order_id: int) -> None:
+        model = self.session.get(OrderModel, order_id)
+        if model is None:
+            return
+        model.analysis_attempts = 0
+        self.session.flush()
 
     def update_status(
         self, order_id: int, status: str, *, needs_review: bool | None = None

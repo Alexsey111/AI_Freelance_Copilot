@@ -91,6 +91,8 @@ class OrderOut(BaseModel):
     estimated_hours: float | None = None
     accepted_at: datetime | None = None
     deadline_at: datetime | None = None
+    # Сколько раз запускали разбор (миграция 0012): 0 — ни разу.
+    analysis_attempts: int = 0
     latest_analysis: AnalysisSummaryOut | None = None
 
 

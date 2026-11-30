@@ -85,6 +85,7 @@ def get_analysis_service(
         llm_provider=request.app.state.llm_provider,
         settings=settings,
         run_repository=RunRepository(session),
+        session=session,
     )
 
 

@@ -38,6 +38,7 @@ def _summary(analysis) -> AnalysisSummaryOut | None:
         needs_review=bool(analysis.needs_review),
         review_reason=analysis.review_reason,
         review_status=analysis.review_status,
+        error=analysis.error,
         created_at=analysis.created_at,
     )
 
@@ -65,6 +66,7 @@ def _to_out(order: Order, latest=None) -> OrderOut:
         estimated_hours=order.estimated_hours,
         accepted_at=order.accepted_at,
         deadline_at=order.deadline_at,
+        analysis_attempts=order.analysis_attempts,
         latest_analysis=_summary(latest),
     )
 

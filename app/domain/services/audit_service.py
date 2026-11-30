@@ -3,26 +3,69 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from app.domain.models.audit import AuditRun, AuditStatus
 
-# Поля, которые маскируются, если случайно попадут в лог (ключи не логируем никогда).
-SENSITIVE_KEYS = {"api_key", "openai_api_key", "llm_api_key", "authorization", "password", "token"}
+# Поля, которые маскируются по имени (ключи не логируем никогда).
+SENSITIVE_KEYS = {
+    "api_key",
+    "openai_api_key",
+    "llm_api_key",
+    "authorization",
+    "password",
+    "token",
+}
+
+# Имена, которые надо ловить не по точному совпадению, а по смыслу: access_token,
+# refresh-token, api-key, client_secret, X-Api-Key. Сравниваем «уплотнённое» имя.
+SENSITIVE_KEY_SUFFIXES = ("token", "secret", "password", "apikey", "passwd")
+SENSITIVE_KEY_NAMES = {"authorization", "auth", "credentials", "cookie", "setcookie"}
+
+# Значения, которые маскируются в любом тексте: ключи провайдеров и заголовки авторизации.
+# Маска по имени не спасает: `access_token`, `api-key` и текст ошибки провайдера с фрагментом
+# ключа уходят в аудит как есть, а аудит отдаётся в интерфейс.
+VALUE_PATTERNS = (
+    re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{8,}"),
+    re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|token|secret)\b\s*[:=]\s*\S{8,}"),
+)
+MASK = "***"
+
+
+def _is_sensitive_key(key: str) -> bool:
+    compact = re.sub(r"[^a-z0-9]", "", key.lower())
+    return (
+        key.lower() in SENSITIVE_KEYS
+        or compact in SENSITIVE_KEY_NAMES
+        or compact.endswith(SENSITIVE_KEY_SUFFIXES)
+    )
+
+
+def mask_secrets(text: str) -> str:
+    """Маскирует секреты в свободном тексте (сообщения ошибок, сырой ответ провайдера)."""
+    masked = text
+    for pattern in VALUE_PATTERNS:
+        masked = pattern.sub(MASK, masked)
+    return masked
 
 
 def _sanitize(value: Any) -> Any:
     if isinstance(value, dict):
         return {
-            key: ("***" if key.lower() in SENSITIVE_KEYS else _sanitize(val))
+            key: (MASK if _is_sensitive_key(str(key)) else _sanitize(val))
             for key, val in value.items()
         }
     if isinstance(value, list):
         return [_sanitize(item) for item in value]
-    if isinstance(value, str) and len(value) > 4000:
-        return value[:4000] + "...[обрезано]"
+    if isinstance(value, str):
+        value = mask_secrets(value)
+        if len(value) > 4000:
+            return value[:4000] + "...[обрезано]"
+        return value
     return value
 
 
@@ -72,7 +115,7 @@ class AuditService:
                 input=to_json(input_payload),
                 output=to_json(output_payload),
                 status=status,
-                error=error,
+                error=mask_secrets(error) if error else error,
                 duration_ms=duration_ms,
             )
         )

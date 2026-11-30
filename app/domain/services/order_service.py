@@ -102,7 +102,18 @@ class OrderService:
                 )
                 return existing
 
-        created = self.orders.add(order, raw_input=payload.raw_input)
+        created, is_new = self.orders.add_idempotent(order, raw_input=payload.raw_input)
+        if not is_new:
+            # Гонка на UNIQUE: параллельный запрос успел создать ту же заявку.
+            self.audit.record(
+                ACTION_CREATE,
+                input_payload={"source": order.source, "external_id": order.external_id},
+                output_payload={"id": created.id, "deduplicated": True, "race": True},
+                status=AuditStatus.SUCCESS.value,
+                duration_ms=timer.duration_ms,
+                order_id=created.id,
+            )
+            return created
         self.audit.record(
             ACTION_CREATE,
             input_payload={

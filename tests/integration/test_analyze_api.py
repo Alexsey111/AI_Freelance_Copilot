@@ -122,7 +122,7 @@ def test_llm_timeout_marks_order_as_error_but_records_everything(client):
     )
     body = client.post(f"/api/v1/orders/{order_id}/analyze", json={}).json()
     assert body["audit_status"] == "error"
-    assert body["order_status"] == "error"
+    assert body["order_status"] == "analysis_failed"
     assert body["result"]["needs_review"] is True
 
     audit = client.get("/api/v1/audit", params={"action": "analyze_order"}).json()

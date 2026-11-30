@@ -40,9 +40,15 @@ class Database:
 
     def __init__(self, url: str, echo: bool = False) -> None:
         _ensure_sqlite_directory(url)
-        connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+        self._is_memory = _is_memory_sqlite(url)
+        connect_args = {}
+        if url.startswith("sqlite"):
+            # timeout — сколько pysqlite ждёт освобождения блокировки на уровне драйвера;
+            # busy_timeout ниже делает то же самое на уровне SQLite. Оба нужны: драйвер
+            # не должен сдаваться раньше, чем SQLite получит шанс дождаться писателя.
+            connect_args = {"check_same_thread": False, "timeout": 30}
         engine_kwargs: dict = {"echo": echo, "future": True, "connect_args": connect_args}
-        if _is_memory_sqlite(url):
+        if self._is_memory:
             # In-memory SQLite живёт внутри соединения: без StaticPool каждая сессия
             # получила бы свою пустую базу. Нужно для тестов.
             from sqlalchemy.pool import StaticPool
@@ -57,13 +63,28 @@ class Database:
             expire_on_commit=False,
         )
         if url.startswith("sqlite"):
-            self._enable_sqlite_foreign_keys()
+            self._configure_sqlite_pragmas()
 
-    def _enable_sqlite_foreign_keys(self) -> None:
+    def _configure_sqlite_pragmas(self) -> None:
+        """WAL, busy_timeout и synchronous — на каждом соединении.
+
+        Без WAL второй писатель (список заявок пишет аудит, n8n льёт пачку) получает
+        `database is locked` на время вызова модели. WAL позволяет читать во время записи,
+        busy_timeout даёт писателю подождать, а не падать; synchronous=NORMAL безопасен
+        именно в режиме WAL и заметно дешевле FULL на каждом коммите.
+        """
+        memory = self._is_memory
+
         @event.listens_for(self.engine, "connect")
         def _set_pragma(dbapi_connection, _connection_record):  # pragma: no cover - trivial
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=15000")
+            if not memory:
+                # В WAL база — это несколько файлов: копировать только .db нельзя,
+                # это записано в этапе 2 (бэкап через VACUUM INTO).
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.close()
 
     def create_all(self) -> None:

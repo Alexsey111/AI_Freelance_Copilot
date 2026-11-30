@@ -38,6 +38,8 @@ class OpenAIProvider:
         timeout_s: float = 60.0,
         temperature: float = 0.0,
         max_output_tokens: int = 1500,
+        max_attempts: int = 3,
+        retry_backoff_s: float = 0.5,
         client=None,
         rules: dict | None = None,
     ) -> None:
@@ -50,6 +52,11 @@ class OpenAIProvider:
         self.timeout_s = timeout_s
         self.temperature = temperature
         self.max_output_tokens = max_output_tokens
+        # Повторы наши, а не SDK: max_retries=0 в клиенте ниже. Один 429 или таймаут
+        # не должен валить всю пачку — на живом прогоне это стоило денег и строк в отчёте.
+        self.max_attempts = max(1, int(max_attempts))
+        self.retry_backoff_s = retry_backoff_s
+        self.last_attempts = 0
         self.rules = rules or {}
         self.prompt_version = PROMPT_VERSION
         self.last_raw_output: str | None = None
@@ -70,27 +77,7 @@ class OpenAIProvider:
         # должна попадать фактически использованная, а не константа модуля.
         self.prompt_version = prompt.version
         started = time.perf_counter()
-        try:
-            response = await asyncio.wait_for(
-                self._client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": prompt.system},
-                        {"role": "user", "content": prompt.user},
-                    ],
-                    temperature=self.temperature,
-                    max_tokens=self.max_output_tokens,
-                    response_format={"type": "json_object"},
-                ),
-                timeout=self.timeout_s,
-            )
-        except TimeoutError as exc:
-            raise LLMTimeoutError(f"LLM timeout после {self.timeout_s:g} c") from exc
-        except Exception as exc:  # сеть/401/429/5xx и т.п.
-            raise LLMUnavailableError(
-                f"Провайдер LLM недоступен: {type(exc).__name__}: {exc}"
-            ) from exc
-
+        response = await self._call_with_retries(prompt)
         latency_ms = int((time.perf_counter() - started) * 1000)
         usage = getattr(response, "usage", None)
         self.last_usage = {
@@ -104,3 +91,52 @@ class OpenAIProvider:
         if not raw.strip():
             raise LLMError("Провайдер вернул пустой ответ")
         return parse_analysis_result(raw)
+
+    async def _call_with_retries(self, prompt):
+        """3 попытки с бэкоффом на 429/5xx/таймаут/сеть; прочие ошибки — сразу наверх.
+
+        401/403 и невалидный запрос повторять бессмысленно: это не «провайдер моргнул»,
+        а ключ или наш payload, и повтор только тратит время и деньги.
+        """
+        last_error: Exception | None = None
+        for attempt in range(1, self.max_attempts + 1):
+            self.last_attempts = attempt
+            try:
+                return await asyncio.wait_for(
+                    self._client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role": "system", "content": prompt.system},
+                            {"role": "user", "content": prompt.user},
+                        ],
+                        temperature=self.temperature,
+                        max_tokens=self.max_output_tokens,
+                        response_format={"type": "json_object"},
+                    ),
+                    timeout=self.timeout_s,
+                )
+            except TimeoutError as exc:
+                last_error = LLMTimeoutError(f"LLM timeout после {self.timeout_s:g} c")
+                last_error.__cause__ = exc
+            except Exception as exc:  # сеть/401/429/5xx и т.п.
+                last_error = LLMUnavailableError(
+                    f"Провайдер LLM недоступен: {type(exc).__name__}: {exc}"
+                )
+                last_error.__cause__ = exc
+                if not _is_retryable(exc):
+                    raise last_error from exc
+            if attempt < self.max_attempts:
+                await asyncio.sleep(self.retry_backoff_s * (2 ** (attempt - 1)))
+        assert last_error is not None
+        raise last_error
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    """Моргнул ли провайдер, или это наша ошибка."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return status in {408, 409, 425, 429} or 500 <= status < 600
+    return True  # сеть/соединение: другого статуса нет, повторяем

@@ -17,6 +17,9 @@ class OrderStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"
     ERROR = "error"
+    # Вызов модели упал (сеть/лимит/таймаут): заявка НЕ разобрана и подлежит повтору.
+    # Отдельно от ERROR: ошибка — это про заявку, analysis_failed — про провайдера.
+    ANALYSIS_FAILED = "analysis_failed"
 
 
 class OrderSource(str, Enum):
@@ -63,6 +66,9 @@ class Order:
     # Окно набора: когда взяли и когда сдать. Без срока окно считается скользящим.
     accepted_at: datetime | None = None
     deadline_at: datetime | None = None
+    # Сколько раз запускали разбор этой заявки (миграция 0012). Растёт при каждом
+    # запуске и обнуляется успешным анализом: по нему видно, что заявка «зациклилась».
+    analysis_attempts: int = 0
 
     @property
     def full_text(self) -> str:

@@ -51,6 +51,8 @@ class AnalysisSummaryOut(BaseModel):
     needs_review: bool
     review_reason: str | None = None
     review_status: str | None = None
+    # Ошибка провайдера/разбора: по ней агент отличает «разобрано» от «упало, ждёт повтора».
+    error: str | None = None
     created_at: datetime | None = None
 
 

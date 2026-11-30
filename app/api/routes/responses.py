@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.dependencies import get_session
 from app.domain.models.order import OrderStatus
@@ -99,6 +99,27 @@ def add_response(payload: ResponseIn, session=Depends(get_session)) -> ResponseO
     order = session.get(OrderModel, payload.order_id)
     if order is None:
         raise HTTPException(status_code=404, detail=f"Заказ #{payload.order_id} не найден")
+    today = datetime.now(UTC).date()
+    existing = session.execute(
+        select(ResponseModel).where(
+            ResponseModel.order_id == payload.order_id,
+            ResponseModel.platform == payload.platform,
+            func.date(ResponseModel.sent_at) == today.isoformat(),
+        )
+    ).scalars().first()
+    if existing is not None:
+        # Повторный ответ на ту же заявку в тот же день — исправление первого факта.
+        # На биржах отклик платный: двойной клик не должен стоить дважды.
+        existing.status = payload.status
+        if payload.cost_rub is not None:
+            existing.cost_rub = payload.cost_rub
+        if payload.note is not None:
+            existing.note = payload.note
+        if payload.status == "hired":
+            order.status = OrderStatus.APPROVED.value
+        session.commit()
+        session.refresh(existing)
+        return _to_out(existing, order.title)
     row = ResponseModel(
         order_id=payload.order_id,
         platform=payload.platform,

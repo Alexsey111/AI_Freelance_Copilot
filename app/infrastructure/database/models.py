@@ -18,6 +18,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -66,6 +67,10 @@ class OrderModel(Base):
     deadline_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    # Сколько раз запускали разбор (миграция 0012). 0 — не разбирали.
+    analysis_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -76,7 +81,9 @@ class OrderModel(Base):
     )
 
     __table_args__ = (
-        Index("ix_orders_source_external", "source", "external_id"),
+        # Бизнес-ключ заявки: повтор из того же источника не создаёт вторую строку.
+        # NULL в SQLite — разные значения, поэтому ручные заявки не схлопываются.
+        Index("ux_orders_source_external", "source", "external_id", unique=True),
         Index("ix_orders_status", "status"),
         Index("ix_orders_needs_review", "needs_review"),
     )
@@ -282,6 +289,17 @@ class ResponseModel(Base):
     cost_rub: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="sent", nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# Повторный ответ на ту же заявку с той же площадки в тот же день — не второй факт,
+# а исправление первого: на биржах отклик платный, двойной клик не должен стоить дважды.
+Index(
+    "ux_responses_order_platform_day",
+    ResponseModel.order_id,
+    ResponseModel.platform,
+    func.date(ResponseModel.sent_at),
+    unique=True,
+)
 
 
 class PlatformPreferenceModel(Base):

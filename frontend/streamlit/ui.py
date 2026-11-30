@@ -14,6 +14,7 @@ ORDER_STATUS_LABELS = {
     "approved": "подтверждён",
     "rejected": "отклонён",
     "error": "ошибка",
+    "analysis_failed": "разбор не удался — ждёт повтора",
 }
 
 RECOMMENDATION_LABELS = {"apply": "откликаться", "skip": "пропустить", "review": "на проверку"}

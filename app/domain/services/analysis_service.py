@@ -64,6 +64,7 @@ class AnalysisService:
         llm_provider,
         settings: Settings | None = None,
         run_repository=None,
+        session=None,
     ) -> None:
         self.orders = order_repository
         self.profiles = profile_repository
@@ -73,6 +74,15 @@ class AnalysisService:
         self.settings = settings or get_settings()
         # Необязателен: анализ работает и без прогона, просто расход тогда некуда писать.
         self.runs = run_repository
+        # Сессия нужна только для того, чтобы закрывать транзакцию на границах вызова
+        # модели: до await — статус analyzing, после — результат. Всё остальное делают
+        # репозитории.
+        self.session = session
+
+    def _commit(self) -> None:
+        """Короткая транзакция на границе. Без сессии (юнит-вызов) — просто flush."""
+        if self.session is not None:
+            self.session.commit()
 
     # --- Endpoint №3: ИИ-обработка (ТЗ §11) ---
     async def analyze_order(self, order_id: int, profile_id: int | None = None) -> AnalyzeOutcome:
@@ -112,13 +122,19 @@ class AnalysisService:
             "prompt_version": prompt_version,
         }
 
-        # Заказ ушёл в обработку (жизненный цикл ТЗ §28).
-        self.orders.update_status(order_id, OrderStatus.ANALYZING.value)
+        # Заказ ушёл в обработку (жизненный цикл ТЗ §28). Статус фиксируется ДО вызова
+        # модели: иначе транзакция живёт весь вызов (до 60 с), и любой второй писатель
+        # получает `database is locked`; упавший процесс оставляет заявку в «analyzing»,
+        # а не в «нет анализа» — её подхватывает фильтр «нет валидного анализа».
+        attempts = self.orders.mark_analysis_started(order_id)
+        self._commit()
 
         try:
             llm_result = await self.llm.analyze_order(order, profile)
         except LLMError as exc:
-            return self._handle_llm_error(order, profile, exc, timer, audit_input, prompt_version)
+            return self._handle_llm_error(
+                order, profile, exc, timer, audit_input, prompt_version, attempts
+            )
 
         # Слой бизнес-правил поверх мнения модели (ТЗ §15).
         decision = self._apply_business_rules(order, profile, llm_result)
@@ -131,6 +147,7 @@ class AnalysisService:
             error=decision.error,
         )
         order_after = self._update_order_status(order, decision.result)
+        self._finish_attempts(order.id)
 
         status = (
             AuditStatus.REVIEW.value if decision.result.needs_review else AuditStatus.SUCCESS.value
@@ -146,11 +163,15 @@ class AnalysisService:
                 "review_reason": decision.result.review_reason,
                 "business_rules_applied": decision.applied_rules,
                 "deterministic_score": decision.deterministic_score,
+                "provider_attempts": getattr(self.llm, "last_attempts", None),
+                "analysis_attempts": attempts,
             },
             status=status,
             duration_ms=timer.duration_ms,
             order_id=order_id,
         )
+        # Результат виден другим читателям сразу, а не после закрытия HTTP-запроса.
+        self._commit()
         return AnalyzeOutcome(
             analysis=analysis,
             result=decision.result,
@@ -472,17 +493,26 @@ class AnalysisService:
     # Ошибки LLM (ТЗ §14.2, §14.5, §29.3)
     # ------------------------------------------------------------------ #
     def _handle_llm_error(
-        self, order: Order, profile, exc: LLMError, timer, audit_input: dict, prompt_version: str
+        self,
+        order: Order,
+        profile,
+        exc: LLMError,
+        timer,
+        audit_input: dict,
+        prompt_version: str,
+        attempts: int = 1,
     ) -> AnalyzeOutcome:
         if isinstance(exc, (LLMUnavailableError, LLMTimeoutError)):
-            # Инфраструктурная ошибка: заказ уходит в ERROR, но человек об этом узнаёт.
+            # Инфраструктурная ошибка: заказ уходит в analysis_failed, а не в «разобран».
+            # Отдельный статус нужен, чтобы заявка не выпадала из потока навсегда:
+            # агент берёт «нет валидного анализа ИЛИ последний анализ с ошибкой».
             reason = (
                 f"Ошибка LLM: {exc}"
                 if not isinstance(exc, LLMTimeoutError)
                 else f"LLM timeout: {exc}"
             )
             status = AuditStatus.ERROR.value
-            order_status = OrderStatus.ERROR.value
+            order_status = OrderStatus.ANALYSIS_FAILED.value
         elif isinstance(exc, LLMInvalidResponseError):
             # Модель ответила, но мусором: результат невалиден, отдаём человеку (ТЗ §29.3).
             reason = f"Модель вернула невалидный JSON: {exc}"
@@ -491,7 +521,7 @@ class AnalysisService:
         else:
             reason = f"Ошибка LLM: {exc}"
             status = AuditStatus.ERROR.value
-            order_status = OrderStatus.ERROR.value
+            order_status = OrderStatus.ANALYSIS_FAILED.value
 
         result = AnalysisResult.review_fallback(reason, "Результат ИИ недоступен")
         analysis = self._persist(
@@ -505,17 +535,20 @@ class AnalysisService:
         order_after = self.orders.update_status(order.id, order_status, needs_review=True) or order
         self.audit.record(
             ACTION_ANALYZE,
-            input_payload=audit_input,
+            input_payload={**audit_input, "attempts": attempts},
             output_payload={
                 "analysis_id": analysis.id,
                 "needs_review": True,
                 "review_reason": reason,
+                "retry_allowed": order_status == OrderStatus.ANALYSIS_FAILED.value,
+                "provider_attempts": getattr(self.llm, "last_attempts", None),
             },
             status=status,
             error=str(exc),
             duration_ms=timer.duration_ms,
             order_id=order.id,
         )
+        self._commit()
         logger.warning("analyze_order #%s упал: %s", order.id, exc)
         return AnalyzeOutcome(
             analysis=analysis,
@@ -579,6 +612,12 @@ class AnalysisService:
         return (
             self.orders.update_status(order.id, status, needs_review=result.needs_review) or order
         )
+
+    def _finish_attempts(self, order_id: int) -> None:
+        """Успешный разбор обнуляет счётчик попыток: «зациклилась» — это про неудачи."""
+        reset = getattr(self.orders, "reset_analysis_attempts", None)
+        if reset is not None:
+            reset(order_id)
 
 
 def audit_input_json(order_id: int, profile_id: int | None, prompt_version: str) -> str:
