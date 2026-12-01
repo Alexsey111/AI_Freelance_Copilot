@@ -46,6 +46,17 @@ class Settings(BaseSettings):
     email_password: str = ""
     email_folder: str = "INBOX"
 
+    # --- Отправка писем (этап 6): отчёт руководителю и алерты ---
+    # SMTP_TLS=1 — STARTTLS на 587; SMTP_SSL=1 — сразу TLS на 465 (тогда SMTP_TLS не нужен).
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_tls: bool = True
+    smtp_ssl: bool = False
+    report_to: str = ""
+
     # --- LLM ---
     llm_provider: str = "mock"  # mock | openai
     llm_model: str = "gpt-4o-mini"

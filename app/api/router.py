@@ -14,6 +14,7 @@ from app.api.routes import (
     orders,
     platforms,
     profiles,
+    reports,
     responses,
     review,
     runs,
@@ -30,6 +31,7 @@ api_v1 = APIRouter(prefix="/api/v1")
 api_v1.include_router(shortlist.router)
 api_v1.include_router(orders.router)
 api_v1.include_router(ingest.router)
+api_v1.include_router(reports.router)
 api_v1.include_router(analysis.router)
 api_v1.include_router(review.router)
 api_v1.include_router(audit.router)

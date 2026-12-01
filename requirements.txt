@@ -10,6 +10,7 @@ python-dotenv>=1.0
 streamlit>=1.40
 requests>=2.31          # scripts/run_tests_data.py: прогон набора тестовых данных по живому API
 argon2-cffi>=23.1       # пароли пользователей: Argon2id (этап 1)
+openpyxl>=3.1           # выгрузка журнала в Excel (этап 6)
 
 # tests / quality gates
 pytest>=8.3

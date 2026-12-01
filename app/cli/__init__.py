@@ -327,6 +327,111 @@ def cmd_audit_purge(args) -> int:
         session.close()
 
 
+def cmd_alerts(args) -> int:
+    """Проверить состояние установки и отправить алерты (этап 6).
+
+    Код возврата: 1 при критичном алерте — планировщик Windows увидит «задание упало»
+    и это будет заметно, даже если письмо ушло в спам.
+    """
+    from pathlib import Path
+
+    from app.domain.alerts import collect, render
+    from app.infrastructure.database.database import Database
+    from app.infrastructure.health_probe import (
+        analysis_pulse,
+        disk_free_percent,
+        pending_migrations,
+        pending_orders,
+    )
+    from app.infrastructure.mail import MailError, SmtpSender, SmtpSettings
+
+    settings = get_settings()
+    db_path = args.db or "data/live.db"
+    url = f"sqlite:///{Path(db_path).as_posix()}"
+    database = Database(url)
+    database.create_all()
+    session = database.new_session()
+    try:
+        pulse = analysis_pulse(session)
+        pending = pending_orders(session, sla_hours=args.sla_hours)
+    finally:
+        session.close()
+    database.dispose()
+
+    alerts = collect(
+        last_ok_at=pulse.last_ok_at,
+        last_error_at=pulse.last_error_at,
+        last_error=pulse.last_error,
+        pending=pending,
+        disk_free_percent=disk_free_percent(Path(db_path).parent if Path(db_path).exists() else "."),
+        disk_path=str(Path(db_path).parent),
+        migration_pending_versions=pending_migrations(url),
+        idle_minutes=args.idle_minutes,
+    )
+    print(render(alerts))
+
+    if alerts and args.email:
+        smtp = SmtpSettings.from_settings(settings)
+        if not smtp.configured:
+            print("письмо не отправлено: задайте SMTP_HOST, SMTP_USER, SMTP_PASSWORD")
+        else:
+            text = "\n".join(["Состояние установки требует внимания:", "", render(alerts)])
+            try:
+                SmtpSender(smtp).send(args.email, "Алерт: входящие заявки", text)
+                print(f"алерт отправлен на {args.email}")
+            except MailError as exc:
+                print(f"письмо не отправлено: {exc}")
+    return 1 if any(item.is_critical for item in alerts) else 0
+
+
+def cmd_report(args) -> int:
+    """Отчёт за период: в консоль и, по запросу, письмом руководителю (этап 6)."""
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+
+    from app.infrastructure.database.database import Database
+    from app.infrastructure.database.repositories.report_repository import (
+        ReportRepository,
+        render_html,
+        render_text,
+    )
+    from app.infrastructure.mail import MailError, SmtpSender, SmtpSettings
+
+    settings = get_settings()
+    db_path = args.db or "data/live.db"
+    url = f"sqlite:///{Path(db_path).as_posix()}"
+    database = Database(url)
+    database.create_all()
+    session = database.new_session()
+    try:
+        until = datetime.now(UTC)
+        since = until - timedelta(days=args.days)
+        stats = ReportRepository(session).summary(since, until, sla_hours=args.sla_hours)
+    finally:
+        session.close()
+    database.dispose()
+
+    text = render_text(stats)
+    print(text)
+
+    if args.send:
+        to = args.to or settings.report_to
+        if not to:
+            print("некуда отправлять: укажите --to или REPORT_TO")
+            return 2
+        smtp = SmtpSettings.from_settings(settings)
+        if not smtp.configured:
+            print("письмо не отправлено: задайте SMTP_HOST, SMTP_USER, SMTP_PASSWORD")
+            return 2
+        try:
+            SmtpSender(smtp).send(to, f"Входящие заявки: {since:%d.%m} — {until:%d.%m}", text, render_html(stats))
+            print(f"отчёт отправлен на {to}")
+        except MailError as exc:
+            print(f"письмо не отправлено: {exc}")
+            return 2
+    return 0
+
+
 def cmd_email_poll(args) -> int:
     """Забрать новые письма из ящика и превратить их в заявки (этап 5).
 
@@ -695,6 +800,21 @@ def build_parser() -> argparse.ArgumentParser:
     mail.add_argument("--analyze", action="store_true", help="сразу разобрать новые заявки")
     mail.add_argument("--mock", action="store_true", help="mock-модель (проверка канала без трат)")
     mail.set_defaults(func=cmd_email_poll)
+
+    alerts = sub.add_parser("alerts", help="проверить состояние установки и отправить алерты")
+    alerts.add_argument("--db", default=None, help="файл базы; по умолчанию data/live.db")
+    alerts.add_argument("--sla-hours", type=int, default=4, help="через сколько часов заявка считается ждущей")
+    alerts.add_argument("--idle-minutes", type=int, default=30, help="сколько минут тишины считать простоем")
+    alerts.add_argument("--email", default=None, help="кому отправить алерт (по умолчанию только в консоль)")
+    alerts.set_defaults(func=cmd_alerts)
+
+    report = sub.add_parser("report", help="отчёт за период; --send отправит письмом")
+    report.add_argument("--db", default=None, help="файл базы; по умолчанию data/live.db")
+    report.add_argument("--days", type=int, default=7, help="за сколько дней")
+    report.add_argument("--sla-hours", type=int, default=4, help="SLA для подсчёта потерянных")
+    report.add_argument("--to", default=None, help="адрес получателя; иначе REPORT_TO")
+    report.add_argument("--send", action="store_true", help="отправить письмом")
+    report.set_defaults(func=cmd_report)
     return parser
 
 
