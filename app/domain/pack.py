@@ -16,9 +16,21 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 
 from app.domain.models.analysis import Recommendation
+
+logger = logging.getLogger(__name__)
+
+PACKS_DIR = Path(__file__).resolve().parent.parent.parent / "packs"
+
+
+class PackError(RuntimeError):
+    """Пакет не читается или противоречит себе: ошибка поставки, а не пользователя."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,10 +56,32 @@ class PackSpec:
     # Сравниваем ли заявку с профилем исполнителя: у поддержки профиль не при чём,
     # и правила «скор ниже порога / расхождение с расчётом» к ней неприменимы.
     uses_profile_matching: bool = True
+    # Правила, которые пакет использует, и их значения по умолчанию.
+    rules: tuple[str, ...] = ()
+    defaults: dict[str, object] = field(default_factory=dict)
+    # Шаблоны карточки и отчёта на языке заказчика.
+    templates: dict[str, str] = field(default_factory=dict)
+    # Подписи решений и запрещённые в этом домене слова.
+    vocabulary: dict[str, object] = field(default_factory=dict)
     extra: dict[str, str] = field(default_factory=dict)
 
     def decisions(self) -> tuple[str, ...]:
         return tuple(self.decision_map)
+
+    def words(self) -> dict[str, str]:
+        """Подписи решений для человека: `{"accept": "принять в работу"}`."""
+        return {
+            str(key): str(value)
+            for key, value in self.vocabulary.items()
+            if key != "forbidden_words"
+        }
+
+    def forbidden_words(self) -> tuple[str, ...]:
+        raw = self.vocabulary.get("forbidden_words") or ()
+        return tuple(str(item).lower() for item in raw)
+
+    def template(self, name: str) -> str:
+        return str(self.templates.get(name, ""))
 
 
 DEFAULT_PACK = PackSpec(
@@ -65,14 +99,72 @@ DEFAULT_PACK = PackSpec(
 PACKS: dict[str, PackSpec] = {DEFAULT_PACK.id: DEFAULT_PACK}
 
 
+def _read_file(pack_id: str) -> PackSpec | None:
+    path = PACKS_DIR / pack_id / "pack.json"
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise PackError(f"пакет {path} не разбирается: {exc}") from exc
+
+    decisions_raw = raw.get("decisions") or {}
+    decision_map: dict[str, Recommendation] = {}
+    for word, target in decisions_raw.items():
+        try:
+            decision_map[str(word)] = Recommendation(str(target))
+        except ValueError as exc:
+            raise PackError(
+                f"{path}: решение «{word}» ведёт в неизвестное «{target}» "
+                f"(допустимо: {', '.join(item.value for item in Recommendation)})"
+            ) from exc
+    if not decision_map:
+        decision_map = dict(DEFAULT_PACK.decision_map)
+
+    review_decision = raw.get("review_decision")
+    if review_decision is not None and review_decision not in decision_map:
+        raise PackError(
+            f"{path}: «человеку» назначено неизвестное решение «{review_decision}»"
+        )
+
+    return PackSpec(
+        id=str(raw.get("id") or pack_id),
+        label=str(raw.get("label") or pack_id),
+        decision_map=decision_map,
+        required_payload=tuple(str(item) for item in raw.get("required_payload", [])),
+        review_decision=str(review_decision) if review_decision else None,
+        requires_draft=bool(raw.get("requires_draft", True)),
+        uses_profile_matching=bool(raw.get("uses_profile_matching", True)),
+        rules=tuple(str(item) for item in raw.get("rules", [])),
+        defaults=dict(raw.get("defaults") or {}),
+        templates={str(key): str(value) for key, value in (raw.get("templates") or {}).items()},
+        vocabulary=dict(raw.get("vocabulary") or {}),
+    )
+
+
+@lru_cache(maxsize=16)
+def load_pack(pack_id: str = "freelance") -> PackSpec:
+    """Пакет из файла; файла нет — заводской фриланс, битый файл — `PackError`."""
+    key = (pack_id or DEFAULT_PACK.id).strip().lower()
+    if key in PACKS:
+        return PACKS[key]
+    spec = _read_file(key)
+    if spec is None:
+        # Неизвестное имя не кэшируем под собой: иначе «пакета нет» становится отдельным
+        # пакетом-двойником, и сравнение `pack_by_id("нет") is pack_by_id("freelance")`
+        # перестаёт быть правдой в зависимости от порядка тестов.
+        logger.warning("пакета %s нет в %s — беру заводской", key, PACKS_DIR)
+        return load_pack(DEFAULT_PACK.id)
+    PACKS[spec.id] = spec
+    return spec
+
+
 def pack_by_id(pack_id: str | None) -> PackSpec:
     """Пакет по имени; неизвестный — заводской, а не падение на живой системе."""
-    if not pack_id:
-        return DEFAULT_PACK
-    return PACKS.get(pack_id.strip().lower(), DEFAULT_PACK)
+    return load_pack((pack_id or "").strip().lower() or DEFAULT_PACK.id)
 
 
 def register_pack(spec: PackSpec) -> PackSpec:
-    """Зарегистрировать пакет (используется тестами и будущим `pack.json`)."""
+    """Зарегистрировать пакет в памяти (тесты и конфигурация заказчика без файла)."""
     PACKS[spec.id] = spec
     return spec

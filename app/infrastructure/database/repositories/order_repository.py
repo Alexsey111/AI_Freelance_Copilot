@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -223,6 +225,36 @@ class OrderRepository:
     def get(self, order_id: int) -> Order | None:
         model = self.session.get(OrderModel, order_id)
         return _to_domain(model) if model else None
+
+    def find_duplicate(self, order: Order, hours: int) -> int | None:
+        """Номер более раннего обращения того же клиента с той же темой внутри окна.
+
+        Правило домена входящих заявок: повтор — это одно обращение, а не два. Сравнение
+        по теме и клиенту, без нечёткого поиска: «счёт за март» и «повторно: счёт за март»
+        — один вопрос, а «счёт за март» и «счёт за апрель» — разные.
+        """
+        if hours <= 0:
+            return None
+        since = utcnow() - timedelta(hours=hours)
+        from app.domain.pack_rules import normalize_title
+
+        title = normalize_title(order.title or "")
+        if not title:
+            return None
+        client = (order.client_name or (order.attributes or {}).get("client") or "").strip().lower()
+        query = (
+            select(OrderModel.id, OrderModel.title, OrderModel.client_name, OrderModel.attributes)
+            .where(OrderModel.created_at >= since)
+            .where(OrderModel.id != (order.id or 0))
+            .order_by(OrderModel.id.asc())
+        )
+        for row in self.session.execute(query):
+            other_title = normalize_title(row.title or "")
+            extra = getattr(row, "attributes", None) or {}
+            other_client = (row.client_name or (extra.get("client") or "")).strip().lower()
+            if other_title == title and (client == "" or client == other_client):
+                return int(row.id)
+        return None
 
     def approved(self) -> list[Order]:
         """Заявки в работе: по ним считается загрузка недели (ТЗ §26)."""

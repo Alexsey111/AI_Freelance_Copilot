@@ -89,6 +89,11 @@ class RulesProvider:
             return None
         if resolved is None or resolved.raw is None:
             return None
+        # `resolve()` отдаёт и умолчание реестра, помечая его источником. Если это умолчание,
+        # оно не должно перебивать пакет: иначе `defaults` из `pack.json` (стоп-слова, SLA)
+        # не работают никогда — проверено на пакете входящих заявок.
+        if str(getattr(resolved, "source", "")) in {"default", "по умолчанию"}:
+            return None
         try:
             return rule.coerce(resolved.raw)
         except ValueError:

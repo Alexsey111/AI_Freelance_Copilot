@@ -52,6 +52,46 @@ class MockProvider:
         # Одна попытка: журнал вызова не должен показывать «null» там, где повторов не было.
         self.last_attempts = 1
 
+    def _pack(self, profile: Profile):
+        """Пакет домена: mock обязан отвечать в терминах того же домена, что и живой провайдер.
+
+        Иначе демо пакета «входящие заявки» получало фрилансерский ответ «соответствие
+        профилю не определено» — карточка на языке заказчика превращалась в тыкву.
+        """
+        from app.domain.pack import pack_by_id
+
+        preferences = getattr(profile, "preferences", None) or {}
+        return pack_by_id(preferences.get("pack_id") or preferences.get("domain"))
+
+    def _pack_answer(self, order: Order, pack) -> AnalysisResult:
+        """Ответ для пакета без сравнения с профилем: решение по сумме и полноте данных.
+
+        Mock не изображает ум: он проверяет то же, что проверила бы живая модель на хорошем
+        промпте — указана ли сумма и есть ли о чём говорить. Это делает демо честным:
+        видно, какие обращения система берёт сама, а какие отдаёт человеку.
+        """
+        amount = order.budget_min if order.budget_min is not None else order.budget_max
+        escalate = pack.review_decision or "escalate"
+        if amount is None or float(amount or 0) <= 0:
+            decision = escalate
+            reason = "Сумма не указана: сколько заплатит клиент, из обращения не ясно"
+        elif (order.description or "").strip():
+            decision = "accept" if "accept" in pack.decision_map else escalate
+            reason = "Обращение понятное, сумма указана, тип определён — можно принять в работу"
+        else:
+            decision = escalate
+            reason = "Текст обращения пустой: нечего разбирать"
+        return AnalysisResult(
+            match_score=None,
+            recommendation=pack.decision_map[decision],
+            reason=reason,
+            matched_skills=[],
+            missing_skills=[],
+            draft_reply=None,
+            needs_review=pack.decision_map[decision] is Recommendation.REVIEW,
+            review_reason=reason if pack.decision_map[decision] is Recommendation.REVIEW else None,
+        )
+
     async def analyze_order(self, order: Order, profile: Profile) -> AnalysisResult:
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
@@ -81,6 +121,10 @@ class MockProvider:
                 needs_review=True,
                 review_reason="; ".join(missing),
             )
+
+        pack = self._pack(profile)
+        if not pack.uses_profile_matching:
+            return self._pack_answer(order, pack)
 
         outcome = match_order_to_profile(_order_skills(order), profile.normalized_skills)
         score = outcome.score

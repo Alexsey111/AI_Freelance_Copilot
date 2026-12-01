@@ -327,6 +327,177 @@ def cmd_audit_purge(args) -> int:
         session.close()
 
 
+def cmd_telegram_poll(args) -> int:
+    """Забрать сообщения из Telegram и превратить их в заявки (этап 4).
+
+    Один проход, без демона: опрос в цикле живёт в сервисе, а не в CLI. Ключ заявки
+    `tg-<чат>-<сообщение>`, поэтому повторный запуск не создаёт дублей — это важно, потому
+    что сеть любит повторять ответ на `getUpdates`.
+    """
+    import asyncio
+    import os
+    from pathlib import Path
+
+    from app.domain.pack import pack_by_id
+    from app.domain.rules_provider import RulesProvider
+    from app.domain.services.analysis_service import AnalysisService
+    from app.domain.services.audit_service import AuditService
+    from app.infrastructure.database.database import Database
+    from app.infrastructure.database.migrate import apply_migrations
+    from app.infrastructure.database.repositories import (
+        AnalysisRepository,
+        AuditRepository,
+        OrderRepository,
+        ProfileRepository,
+        RunRepository,
+        SettingsRepository,
+    )
+    from app.infrastructure.llm.factory import build_llm_provider
+    from app.infrastructure.llm.mock_adapter import MockProvider
+    from app.infrastructure.sources.telegram import TelegramError, TelegramSource
+
+    token = args.token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    source = TelegramSource(token)
+    try:
+        poll = source.poll(offset=args.offset, limit=args.limit)
+    except TelegramError as exc:
+        print(f"канал не ответил: {exc}")
+        return 1
+
+    print(f"апдейтов: {poll.raw_count}, сообщений с текстом: {len(poll.messages)}")
+    if not poll.messages:
+        print("новых сообщений нет")
+        return 0
+
+    settings = get_settings()
+    db_path = args.db or "data/live.db"
+    url = f"sqlite:///{Path(db_path).as_posix()}"
+    database = Database(url)
+    database.create_all()
+    apply_migrations(url)
+    created = 0
+    try:
+        with database.session() as session:
+            orders = OrderRepository(session)
+            profiles = ProfileRepository(session)
+            profile = profiles.ensure_default()
+            # Пакет задаётся профилем: иначе разбор пойдёт по фриланс-правилам, и заявка
+            # из Telegram получит причину «не указан бюджет» вместо решения по обращению.
+            if (profile.preferences or {}).get("pack_id") != args.pack:
+                preferences = {**(profile.preferences or {}), "pack_id": args.pack}
+                profiles.update_profile(profile.id, {"preferences": preferences})
+            rules = RulesProvider(
+                repository=SettingsRepository(session),
+                settings=settings,
+                pack=pack_by_id(args.pack).defaults,
+            )
+            service = AnalysisService(
+                order_repository=orders,
+                profile_repository=profiles,
+                analysis_repository=AnalysisRepository(session),
+                audit_service=AuditService(AuditRepository(session)),
+                llm_provider=MockProvider() if args.mock else build_llm_provider(settings),
+                settings=settings,
+                run_repository=RunRepository(session),
+                rules=rules,
+            )
+            for order in source.to_orders(poll):
+                stored, is_new = orders.add_idempotent(order)
+                created += 1 if is_new else 0
+                if args.analyze:
+                    outcome = asyncio.run(service.analyze_order(stored.id))
+                    print(
+                        f"#{stored.id} {stored.title[:50]}: "
+                        f"{outcome.result.recommendation.value}"
+                        f" — {outcome.result.review_reason or outcome.result.reason or ''}"
+                    )
+                else:
+                    print(f"#{stored.id} {stored.title[:60]} (импорт)")
+            session.commit()
+    finally:
+        database.dispose()
+    print(f"новых заявок: {created}, следующий offset: {poll.next_offset}")
+    return 0
+
+
+def cmd_demo_incoming(args) -> int:
+    """Демо пакета «входящие заявки» на 20 обращениях (этап 4).
+
+    Заказчику не показывают слайд: показывают его собственные обращения, разобранные
+    и разложенные в карточки. Печатается сводка решений и сами карточки; файл — если просили.
+    """
+    import asyncio
+    from pathlib import Path
+
+    from app.domain.demo_incoming import render_report, run_demo, summary
+    from app.domain.pack import pack_by_id
+    from app.domain.rules_provider import RulesProvider
+    from app.domain.services.analysis_service import AnalysisService
+    from app.domain.services.audit_service import AuditService
+    from app.infrastructure.database.database import Database
+    from app.infrastructure.database.migrate import apply_migrations
+    from app.infrastructure.database.repositories import (
+        AnalysisRepository,
+        AuditRepository,
+        OrderRepository,
+        ProfileRepository,
+        RunRepository,
+        SettingsRepository,
+    )
+    from app.infrastructure.llm.mock_adapter import MockProvider
+
+    settings = get_settings()
+    db_path = args.db or "data/demo-incoming.db"
+    url = f"sqlite:///{Path(db_path).as_posix()}"
+    database = Database(url)
+    # Сначала таблицы, потом миграции: миграция добавляет колонки к существующим таблицам,
+    # а на пустом файле добавлять некуда.
+    database.create_all()
+    apply_migrations(url)
+    try:
+        with database.session() as session:
+            orders = OrderRepository(session)
+            profiles = ProfileRepository(session)
+            profile = profiles.ensure_default()
+            # Пакет задаётся профилем: иначе разбор пойдёт по фриланс-правилам, и заявка
+            # из Telegram получит причину «не указан бюджет» вместо решения по обращению.
+            if (profile.preferences or {}).get("pack_id") != "incoming-requests":
+                preferences = {**(profile.preferences or {}), "pack_id": "incoming-requests"}
+                profiles.update_profile(profile.id, {"preferences": preferences})
+            rules = RulesProvider(
+                repository=SettingsRepository(session),
+                settings=settings,
+                pack=pack_by_id("incoming-requests").defaults,
+            )
+            service = AnalysisService(
+                order_repository=orders,
+                profile_repository=profiles,
+                analysis_repository=AnalysisRepository(session),
+                audit_service=AuditService(AuditRepository(session)),
+                llm_provider=MockProvider(),
+                settings=settings,
+                run_repository=RunRepository(session),
+                rules=rules,
+            )
+            results = asyncio.run(run_demo(service, orders, path=Path(args.requests) if args.requests else None))
+            report = render_report(results)
+            session.commit()
+    finally:
+        database.dispose()
+
+    data = summary(results)
+    print(f"обращений: {data['total']}, решения: {data['by_decision']}")
+    forbidden = data["forbidden_words"]
+    print("чужие слова в карточках: " + (", ".join(forbidden) if forbidden else "нет"))
+    if args.out:
+        Path(args.out).write_text(report, encoding="utf-8")
+        print(f"отчёт: {args.out}")
+    else:
+        print()
+        print(report)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
@@ -389,6 +560,25 @@ def build_parser() -> argparse.ArgumentParser:
     key_revoke = key_sub.add_parser("revoke", help="отозвать")
     key_revoke.add_argument("--name", required=True)
     key_revoke.set_defaults(func=cmd_key_revoke)
+
+    demo = sub.add_parser(
+        "demo-incoming",
+        help="демо пакета «входящие заявки» на 20 обращениях (mock-модель)",
+    )
+    demo.add_argument("--db", default=None, help="файл базы; по умолчанию data/demo-incoming.db")
+    demo.add_argument("--requests", default=None, help="свой JSON с обращениями")
+    demo.add_argument("--out", default=None, help="куда сохранить отчёт (по умолчанию — в терминал)")
+    demo.set_defaults(func=cmd_demo_incoming)
+
+    tg = sub.add_parser("telegram-poll", help="забрать сообщения из Telegram в заявки")
+    tg.add_argument("--token", default=None, help="токен бота; иначе TELEGRAM_BOT_TOKEN")
+    tg.add_argument("--db", default=None, help="файл базы; по умолчанию data/live.db")
+    tg.add_argument("--offset", type=int, default=None, help="с какого апдейта читать")
+    tg.add_argument("--limit", type=int, default=50, help="сколько апдейтов за раз")
+    tg.add_argument("--pack", default="incoming-requests", help="пакет правил")
+    tg.add_argument("--analyze", action="store_true", help="сразу разобрать новые заявки")
+    tg.add_argument("--mock", action="store_true", help="mock-модель (проверка канала без трат)")
+    tg.set_defaults(func=cmd_telegram_poll)
     return parser
 
 

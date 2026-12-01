@@ -1,0 +1,105 @@
+{
+  "id": "incoming-requests",
+  "label": "Входящие заявки",
+  "version": 1,
+  "notes": "Пакет для компании, у которой заявки приходят в почту, мессенджер и форму: решение по обращению принимается по сумме, сроку, типу и срочности, а не по совпадению с профилем исполнителя.",
+  "decisions": {
+    "accept": "apply",
+    "decline": "skip",
+    "escalate": "review"
+  },
+  "review_decision": "escalate",
+  "requires_draft": false,
+  "uses_profile_matching": false,
+  "required_payload": [
+    "client",
+    "channel",
+    "request_type"
+  ],
+  "fields": [
+    {
+      "name": "title",
+      "label": "Тема обращения",
+      "type": "text",
+      "required": true,
+      "column": "title"
+    },
+    {
+      "name": "description",
+      "label": "Текст обращения",
+      "type": "text",
+      "column": "description"
+    },
+    {
+      "name": "client",
+      "label": "Клиент",
+      "type": "text",
+      "column": "client_name"
+    },
+    {
+      "name": "channel",
+      "label": "Канал",
+      "type": "text",
+      "column": "source"
+    },
+    {
+      "name": "amount",
+      "label": "Сумма, ₽",
+      "type": "money",
+      "column": "budget_min"
+    },
+    {
+      "name": "deadline_at",
+      "label": "Нужно к дате",
+      "type": "datetime",
+      "column": "deadline_at"
+    },
+    {
+      "name": "request_type",
+      "label": "Тип обращения",
+      "type": "text"
+    },
+    {
+      "name": "urgency",
+      "label": "Срочность",
+      "type": "text"
+    },
+    {
+      "name": "contact",
+      "label": "Контакт",
+      "type": "text"
+    },
+    {
+      "name": "contract_no",
+      "label": "Номер договора",
+      "type": "text"
+    }
+  ],
+  "rules": [
+    "sla_response_hours",
+    "duplicate_window_hours",
+    "missing_amount_decision",
+    "stop_words",
+    "min_description_chars"
+  ],
+  "defaults": {
+    "sla_response_hours": 4,
+    "duplicate_window_hours": 72,
+    "missing_amount_decision": "escalate",
+    "stop_words": "предоплата 100%, только бесплатно, сделайте бесплатно"
+  },
+  "templates": {
+    "card": "Заявка №{id} · {channel} · {client}\nТип: {request_type} · Срочность: {urgency}\nСумма: {amount} · Срок ответа: {sla_hours} ч\nРешение: {decision}\nПричина: {reason}",
+    "report": "Входящие заявки за период\nПринято: {accepted}\nОтклонено: {declined}\nПередано человеку: {escalated}\nСредний ответ: {avg_hours} ч\nРасход на разбор: {cost} ₽"
+  },
+  "vocabulary": {
+    "accept": "принять в работу",
+    "decline": "отказать",
+    "escalate": "передать человеку",
+    "forbidden_words": [
+      "отклик",
+      "ставка ₽/час",
+      "фриланс"
+    ]
+  }
+}

@@ -39,6 +39,7 @@ from app.domain.models.analysis import (
 from app.domain.models.audit import AuditStatus
 from app.domain.models.order import Order, OrderStatus
 from app.domain.pack import PackSpec, pack_by_id
+from app.domain.pack_rules import pack_gate
 from app.domain.ports import SettingsLike, default_settings
 from app.domain.rules_provider import RulesProvider
 from app.domain.services.audit_service import AuditService, AuditTimer
@@ -154,16 +155,45 @@ class AnalysisService:
         attempts = self.orders.mark_analysis_started(order_id)
         self._commit()
 
-        try:
-            llm_result = await self.llm.analyze_order(order, profile)
-        except LLMError as exc:
-            return self._handle_llm_error(
-                order, profile, exc, timer, audit_input, prompt_version, attempts
+        # Пакетные проверки до вызова модели: обращение, которое всё равно уйдёт человеку
+        # (стоп-слово, нет суммы, нет обязательных полей, повтор), не должно стоить денег.
+        pack = self._pack(profile)
+        gate = None
+        if not pack.uses_profile_matching:
+            gate = pack_gate(
+                order,
+                pack,
+                self.rules,
+                duplicate_of=self._duplicate_of(order, pack),
             )
 
-        # Слой бизнес-правил поверх мнения модели (ТЗ §15).
-        decision = self._apply_business_rules(order, profile, llm_result)
-        call = self._log_llm_call("ok", timer)
+        if gate is not None:
+            decision = self._Decision(
+                result=AnalysisResult(
+                    match_score=None,
+                    recommendation=gate.recommendation,
+                    reason=gate.reason,
+                    matched_skills=[],
+                    missing_skills=[],
+                    draft_reply=None,
+                    needs_review=gate.recommendation is Recommendation.REVIEW,
+                    review_reason=gate.reason if gate.recommendation is Recommendation.REVIEW else None,
+                ),
+                applied_rules=[gate.rule],
+                deterministic_score=None,
+            )
+            call = self._empty_call()
+        else:
+            try:
+                llm_result = await self.llm.analyze_order(order, profile)
+            except LLMError as exc:
+                return self._handle_llm_error(
+                    order, profile, exc, timer, audit_input, prompt_version, attempts
+                )
+
+            # Слой бизнес-правил поверх мнения модели (ТЗ §15).
+            decision = self._apply_business_rules(order, profile, llm_result)
+            call = self._log_llm_call("ok", timer)
         analysis = self._persist(
             order=order,
             profile_id=profile.id,
@@ -302,7 +332,7 @@ class AnalysisService:
         # Правило 1.2: бюджет заказа ниже минимума из профиля — детерминированный отказ.
         # Порог живёт в профиле (preferences.min_budget_rub), а не в промпте: для модели это
         # подсказка, и она может предложить заведомо убыточный заказ с готовым черновиком.
-        budget_floor = self._budget_floor(profile)
+        budget_floor = self._budget_floor(profile) if pack.uses_profile_matching else None
         order_budget_top = order.budget_max if order.budget_max is not None else order.budget_min
         if (
             budget_floor is not None
@@ -675,6 +705,35 @@ class AnalysisService:
         )
         self._commit()
         raise BudgetExhausted(message)
+
+    def _empty_call(self) -> dict:
+        """Строка расхода для решения, принятого без модели: нули, а не выдуманные токены."""
+        return {
+            "request_id": None,
+            "tokens_in": None,
+            "tokens_out": None,
+            "cost_rub": None,
+            "price_in_rub_per_1m": None,
+            "price_out_rub_per_1m": None,
+        }
+
+    def _duplicate_of(self, order: Order, pack: PackSpec) -> int | None:
+        """Номер первого такого же обращения внутри окна, если он есть.
+
+        Проверка необязательна для репозитория: у фейков в тестах метода может не быть,
+        и тогда повтор просто не ищется — это не повод падать на живой заявке.
+        """
+        finder = getattr(self.orders, "find_duplicate", None)
+        if finder is None:
+            return None
+        try:
+            hours = self.rules.integer("duplicate_window_hours") or 0
+            if hours <= 0:
+                return None
+            return finder(order, hours)
+        except Exception:  # noqa: BLE001 - поиск повтора не должен ломать разбор
+            logger.warning("поиск повтора не удался", exc_info=True)
+            return None
 
     def _log_llm_call(self, status: str, timer) -> dict:
         """Одна строка журнала на вызов: request_id, model, duration_ms, status, cost_rub.
