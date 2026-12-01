@@ -35,7 +35,7 @@ from app.infrastructure.llm.base import (
     LLMUnavailableError,
     truncate_raw,
 )
-from app.infrastructure.llm.call_log import call_cost, log_call
+from app.infrastructure.llm.call_log import call_cost, call_prices, log_call
 from app.infrastructure.llm.retry import NEEDS_HUMAN, RETRY_LATER, classify
 
 logger = logging.getLogger(__name__)
@@ -172,6 +172,8 @@ class AnalysisService:
                 "tokens_in": call["tokens_in"],
                 "tokens_out": call["tokens_out"],
                 "cost_rub": call["cost_rub"],
+                "price_in_rub_per_1m": call["price_in_rub_per_1m"],
+                "price_out_rub_per_1m": call["price_out_rub_per_1m"],
             },
             status=status,
             duration_ms=timer.duration_ms,
@@ -564,6 +566,8 @@ class AnalysisService:
                 "tokens_in": call["tokens_in"],
                 "tokens_out": call["tokens_out"],
                 "cost_rub": call["cost_rub"],
+                "price_in_rub_per_1m": call["price_in_rub_per_1m"],
+                "price_out_rub_per_1m": call["price_out_rub_per_1m"],
             },
             status=status,
             error=str(exc),
@@ -592,6 +596,7 @@ class AnalysisService:
         считается отдельным скриптом снаружи, и в базе этого числа нет.
         """
         usage = getattr(self.llm, "last_usage", None) or {}
+        price_in, price_out = call_prices(self.settings)
         return log_call(
             model=getattr(self.llm, "model", None),
             duration_ms=timer.duration_ms,
@@ -600,6 +605,8 @@ class AnalysisService:
             tokens_in=usage.get("tokens_in"),
             tokens_out=usage.get("tokens_out"),
             attempts=getattr(self.llm, "last_attempts", None),
+            price_in_rub_per_1m=price_in,
+            price_out_rub_per_1m=price_out,
         )
 
     def _raw_output(self) -> str | None:

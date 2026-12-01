@@ -113,7 +113,11 @@ def test_every_call_writes_a_log_line_with_five_fields(tmp_path, caplog):
 
 
 def test_cost_is_stored_and_matches_price_of_tokens(tmp_path):
-    """20 разборов: сумма из аудита сходится с прайсом настроек (критерий ±5 %)."""
+    """20 разборов: сумма из аудита воспроизводится из сохранённых токенов и прайса.
+
+    Проверяется не «1,37 ₽», а воспроизводимость: рубли = токены × прайс, и оба множителя
+    лежат в той же записи. Другая модель или другой тариф дадут другое число при том же коде.
+    """
     app = create_app(_settings(tmp_path / "cost.db"))
     with TestClient(app) as client:
         login(client)
@@ -126,13 +130,37 @@ def test_cost_is_stored_and_matches_price_of_tokens(tmp_path):
 
     assert len(rows) == 20
     assert all(row["cost_rub"] is not None for row in rows)
+    assert all(row["price_in_rub_per_1m"] == PRICE_IN for row in rows)
+    assert all(row["price_out_rub_per_1m"] == PRICE_OUT for row in rows)
     stored = sum(row["cost_rub"] for row in rows)
     by_price = sum(
-        (row["tokens_in"] * PRICE_IN + row["tokens_out"] * PRICE_OUT) / 1_000_000
+        (row["tokens_in"] * row["price_in_rub_per_1m"] + row["tokens_out"] * row["price_out_rub_per_1m"])
+        / 1_000_000
         for row in rows
     )
-    assert stored == pytest.approx(by_price, rel=0.05)
+    assert stored == pytest.approx(by_price, rel=1e-9)
     assert stored > 0
+
+
+def test_without_price_cost_is_null_and_price_fields_are_null(tmp_path):
+    """Прайс не задан — стоимость `null`, а не ноль: число не подменяется «бесплатно»."""
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        database_url=f"sqlite:///{(tmp_path / 'noprice.db').as_posix()}",
+        llm_provider="mock",
+        min_description_chars=40,
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        login(client)
+        order_id = client.post("/api/v1/orders", json=_payload()).json()["id"]
+        client.post(f"/api/v1/orders/{order_id}/analyze", json={})
+        rows = _audit_analyze_rows(client)
+
+    assert rows[-1]["cost_rub"] is None
+    assert rows[-1]["price_in_rub_per_1m"] is None
+    assert rows[-1]["tokens_in"] is not None  # токены есть всегда, цена — только с прайсом
 
 
 def test_provider_error_returns_order_to_queue_and_records_cost_field(tmp_path):

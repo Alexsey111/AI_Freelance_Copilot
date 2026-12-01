@@ -9,6 +9,11 @@
 
 Стоимость считается по прайсу из настроек (`llm_price_in_rub_per_1m` / `..._out`). Прайс
 не задан — `cost_rub: null`, а не ноль: ноль читается как «бесплатно» и усыпляет.
+
+В строке хранятся и **сами цены**, а не только рубли. Причина: рубли без прайса — это число,
+которое нельзя ни воспроизвести, ни объяснить через месяц. У другого тарифа, другой модели
+или после смены тарифов провайдера `cost_rub` будет другим при тех же токенах, и спор
+«почему 1,37, а у меня 4 ₽» решается только парой «токены × прайс», записанной в момент вызова.
 """
 
 from __future__ import annotations
@@ -47,6 +52,14 @@ def call_cost(usage: Mapping | None, settings) -> float | None:
     )
 
 
+def call_prices(settings) -> tuple[float | None, float | None]:
+    """Прайс, по которому посчитана стоимость: (₽/1М входных, ₽/1М выходных)."""
+    return (
+        getattr(settings, "llm_price_in_rub_per_1m", None),
+        getattr(settings, "llm_price_out_rub_per_1m", None),
+    )
+
+
 def log_call(
     *,
     model: str | None,
@@ -57,6 +70,8 @@ def log_call(
     tokens_in: int | None = None,
     tokens_out: int | None = None,
     attempts: int | None = None,
+    price_in_rub_per_1m: float | None = None,
+    price_out_rub_per_1m: float | None = None,
 ) -> dict:
     """Записать строку журнала и вернуть её же (для аудита и тестов)."""
     payload = {
@@ -68,6 +83,9 @@ def log_call(
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
         "attempts": attempts,
+        # Прайс момента вызова: без него `cost_rub` не воспроизводится после смены тарифа.
+        "price_in_rub_per_1m": price_in_rub_per_1m,
+        "price_out_rub_per_1m": price_out_rub_per_1m,
     }
     logger.info("llm_call %s", json.dumps(payload, ensure_ascii=False))
     return payload
