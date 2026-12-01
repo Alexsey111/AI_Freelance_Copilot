@@ -13,6 +13,7 @@ from ui import (  # noqa: E402
     ORDER_STATUS_LABELS,
     get_client,
     orders_table,
+    pack_decision_words,
     score,
 )
 
@@ -94,7 +95,11 @@ st.caption(f"Всего заказов: {listing['total']}")
 if not listing["items"]:
     st.info("Под фильтры ничего не попало.")
 else:
-    st.dataframe(orders_table(listing["items"]), use_container_width=True, hide_index=True)
+    st.dataframe(
+        orders_table(listing["items"], pack_decision_words(client)),
+        width="stretch",
+            hide_index=True,
+        )
 
     st.divider()
     st.subheader("Быстрые действия")

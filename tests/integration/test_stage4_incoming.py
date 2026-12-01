@@ -269,3 +269,93 @@ def test_intake_fields_are_registered():
     assert {"client", "channel", "request_type", "urgency", "amount"} <= names
     assert registry.field("client").column == "client_name"
     assert registry.field("request_type").in_attributes
+
+
+def test_card_endpoint_speaks_the_pack_language(client, sample_payload, app):
+    """Карточка отдаётся и в API: тот же текст, что в отчёте, без фрилансерских слов.
+
+    Без этого экран показывал «Откликаться» на заявку компании, а отчёт — «принять в работу»:
+    одно и то же решение двумя словарями, и заказчик видит расхождение.
+    """
+    session = app.state.database.new_session()
+    try:
+        profiles = ProfileRepository(session)
+        profile = profiles.ensure_default()
+        profiles.update_profile(
+            profile.id, {"preferences": {**(profile.preferences or {}), "pack_id": "incoming-requests"}}
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    order_id = client.post(
+        "/api/v1/orders",
+        json={
+            **sample_payload,
+            "title": "Счёт на оплату за март",
+            "description": "Прошу выставить счёт за март, сумма 48000 рублей, реквизиты прежние.",
+            "source": "email",
+            "external_id": "card-1",
+        },
+    ).json()["id"]
+    client.post(f"/api/v1/orders/{order_id}/analyze", json={})
+
+    response = client.get(f"/api/v1/orders/{order_id}/card")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["pack_id"] == "incoming-requests"
+    card = body["card"].lower()
+    assert "принять" in card or "человеку" in card
+    for word in ("отклик", "ставка", "фриланс"):
+        assert word not in card, f"в карточке для заказчика встретилось «{word}»"
+
+
+def test_card_endpoint_is_explicit_when_there_is_no_decision(client, sample_payload):
+    order_id = client.post("/api/v1/orders", json={**sample_payload, "source": "manual"}).json()["id"]
+    response = client.get(f"/api/v1/orders/{order_id}/card")
+    assert response.status_code == 404
+    assert "сначала запустите разбор" in response.json()["detail"]
+
+
+def test_pack_endpoint_gives_panel_words_for_the_domain(client, app):
+    """Панель компании должна называть свои показатели словами пакета.
+
+    Экран держал подписи в коде и писал «фриланс», «отклик», «доля корректных JSON»
+    поверх пакета «входящие заявки»: заказчик видел чужой продукт на своём же экране.
+    """
+    session = app.state.database.new_session()
+    try:
+        profiles = ProfileRepository(session)
+        profile = profiles.ensure_default()
+        profiles.update_profile(
+            profile.id, {"preferences": {**(profile.preferences or {}), "pack_id": "incoming-requests"}}
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    body = client.get("/api/v1/pack").json()
+    assert body["id"] == "incoming-requests"
+    assert "Входящие заявки" in body["label"]
+    assert "фриланс" not in body["subtitle"].lower()
+    assert body["kpi"]["recommended"] == "Можно принять"
+    assert body["kpi"]["orders"] == "Обращений"
+    assert body["words"]["accept"] == "принять в работу"
+
+
+def test_freelance_pack_keeps_its_own_words(client, app):
+    # Профиль общий на модуль: возвращаем пакет явно, иначе тест зависит от порядка.
+    session = app.state.database.new_session()
+    try:
+        profiles = ProfileRepository(session)
+        profile = profiles.ensure_default()
+        profiles.update_profile(
+            profile.id, {"preferences": {**(profile.preferences or {}), "pack_id": "freelance"}}
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    body = client.get("/api/v1/pack").json()
+    assert body["id"] == "freelance"
+    assert body["kpi"]["recommended"] == "Рекомендовано к отклику"

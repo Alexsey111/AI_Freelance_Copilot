@@ -23,7 +23,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ui import api_guard, get_client  # noqa: E402
+from ui import ORDER_STATUS_LABELS, api_guard, get_client, pack_decision_words  # noqa: E402
 
 client = get_client()
 
@@ -55,7 +55,10 @@ row2[1].metric(
 )
 row2[2].metric(
     "Расход",
-    "нет данных о цене" if data["cost_rub"] is None else f"{data['cost_rub']:,.2f} ₽",
+    # Длинная фраза обрезается в плитке («нет данны…»): прочерк и пояснение ниже
+    # честнее и не ломает вёрстку.
+    "—" if data["cost_rub"] is None else f"{data['cost_rub']:,.2f} ₽",
+    help="у разборов нет цены модели: задайте цену за миллион токенов в настройках",
 )
 channels = data.get("by_channel") or {}
 row2[3].metric("Каналов", len(channels))
@@ -91,6 +94,17 @@ if journal:
         "error": "Ошибка",
         "cost_rub": "Расход",
     }
+    # Сырые значения перечислений в таблицу не отдаём: «apply» и «analyzed» —
+    # это внутренние ключи, руководитель должен читать «принять» и «разобран».
+    words = pack_decision_words(client)
+    if "recommendation" in frame.columns:
+        frame["recommendation"] = frame["recommendation"].map(
+            lambda value: words.get(value, value) if isinstance(value, str) else value
+        )
+    if "status" in frame.columns:
+        frame["status"] = frame["status"].map(
+            lambda value: ORDER_STATUS_LABELS.get(value, value) if isinstance(value, str) else value
+        )
     st.dataframe(
         frame.rename(columns=labels),
         width="stretch",

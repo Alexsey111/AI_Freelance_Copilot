@@ -76,8 +76,17 @@ def review_label(value: str | None) -> str:
     return "—" if not value else REVIEW_STATUS_LABELS.get(value, value)
 
 
-def orders_table(items: list[dict]) -> pd.DataFrame:
+def pack_decision_words(client) -> dict[str, str]:
+    """Слова решений активного пакета; нет ответа — пусто, и таблица берёт свои подписи."""
+    try:
+        return dict((client.pack() or {}).get("decision_words") or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def orders_table(items: list[dict], decision_words: dict[str, str] | None = None) -> pd.DataFrame:
     """Таблица витрины (ТЗ §23)."""
+    labels = {**RECOMMENDATION_LABELS, **(decision_words or {})}
     rows = []
     for order in items:
         analysis = order.get("latest_analysis") or {}
@@ -89,9 +98,7 @@ def orders_table(items: list[dict]) -> pd.DataFrame:
                 "Бюджет": budget_range(order),
                 "Статус": status_label(order.get("status", "")),
                 "Match": score(analysis.get("match_score")),
-                "Рекомендация": RECOMMENDATION_LABELS.get(
-                    analysis.get("recommendation", ""), "—"
-                ),
+                "Рекомендация": labels.get(analysis.get("recommendation", ""), "—"),
                 "Проверка": "⚠" if order.get("needs_review") else "—",
             }
         )

@@ -9,15 +9,19 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ui import get_client, orders_table  # noqa: E402
-
-st.title("AI Freelance Copilot")
-st.caption(
-    "MVP ядра системы автоматизации фриланса: заказ → ИИ-анализ соответствия профилю → "
-    "черновик отклика → ручная проверка сомнительных результатов → аудит."
-)
+from ui import get_client, orders_table, pack_decision_words  # noqa: E402
 
 client = get_client()
+
+# Подписи берём у активного пакета: панель компании не должна писать «фриланс».
+try:
+    pack = client.pack()
+except Exception:  # noqa: BLE001
+    pack = {}
+kpi = pack.get("kpi") or {}
+
+st.title("AI Freelance Copilot")
+st.caption(pack.get("subtitle") or "Разбор входящих обращений и заказов: решение, причина, журнал.")
 metrics = None
 try:
     metrics = client.metrics()
@@ -26,22 +30,22 @@ except Exception as exc:  # noqa: BLE001
 
 if metrics:
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Заказов", metrics["orders_total"])
-    col2.metric("Анализов", metrics["analyses_total"])
-    col3.metric("Ждут проверки", metrics["orders_needs_review"])
-    col4.metric("Рекомендовано к отклику", metrics["orders_recommended"])
+    col1.metric(kpi.get("orders", "Заказов"), metrics["orders_total"])
+    col2.metric(kpi.get("analyses", "Анализов"), metrics["analyses_total"])
+    col3.metric(kpi.get("review", "Ждут проверки"), metrics["orders_needs_review"])
+    col4.metric(kpi.get("recommended", "Рекомендовано к отклику"), metrics["orders_recommended"])
 
     col5, col6, col7 = st.columns(3)
     col5.metric(
-        "Доля корректных JSON",
+        kpi.get("valid_json", "Доля корректных JSON"),
         "нет данных" if metrics["json_valid_rate"] is None else f"{metrics['json_valid_rate'] * 100:.0f}%",
     )
     col6.metric(
-        "Ушло на проверку",
+        kpi.get("review_share", "Ушло на проверку"),
         "нет данных" if metrics["review_share"] is None else f"{metrics['review_share'] * 100:.0f}%",
     )
     col7.metric(
-        "Среднее время анализа",
+        kpi.get("avg_time", "Среднее время анализа"),
         "нет данных"
         if metrics["avg_analyze_duration_ms"] is None
         else f"{metrics['avg_analyze_duration_ms'] / 1000:.2f} c",
@@ -57,7 +61,11 @@ try:
             "(вручную или скриптом scripts/seed_demo.py)."
         )
     else:
-        st.dataframe(orders_table(listing["items"]), use_container_width=True, hide_index=True)
+        st.dataframe(
+            orders_table(listing["items"], pack_decision_words(client)),
+            width="stretch",
+            hide_index=True,
+        )
 except Exception as exc:  # noqa: BLE001
     st.error(f"Не удалось получить список заказов: {exc}")
 

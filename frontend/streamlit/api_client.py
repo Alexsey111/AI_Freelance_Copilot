@@ -74,6 +74,19 @@ class ApiClient:
     def order_analyses(self, order_id: int) -> list[dict]:
         return self._request("GET", f"/api/v1/orders/{order_id}/analyses")
 
+    def pack(self) -> dict:
+        """Активный пакет: подзаголовок и названия показателей на языке домена."""
+        return self._request("GET", "/api/v1/pack")
+
+    def order_card(self, order_id: int) -> dict | None:
+        """Карточка решения на языке пакета: у «входящих заявок» нет фрилансерских слов."""
+        try:
+            return self._request("GET", f"/api/v1/orders/{order_id}/card")
+        except ApiError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
     def latest_analysis(self, order_id: int) -> dict | None:
         try:
             return self._request("GET", f"/api/v1/orders/{order_id}/analysis")

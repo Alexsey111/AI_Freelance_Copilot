@@ -12,6 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ui import get_client, review_label, score, status_label  # noqa: E402
 
 client = get_client()
+
+try:
+    pack = client.pack()
+except Exception:  # noqa: BLE001
+    pack = {}
 st.title("Требуют проверки")
 st.caption(
     "Система не делает вид, что уверена. Сюда попадают результаты, где данных не хватает, "
@@ -46,7 +51,14 @@ for item in queue["items"]:
         col1.markdown(f"### ⚠ Заказ #{item['order_id']} — {item['order_title'][:70]}")
         col2.write(f"Статус заказа: **{status_label(item['order_status'])}**")
         col1.write(f"**Причина проверки:** {item['review_reason'] or '—'}")
-        col1.write(f"Match: {score(item['match_score'])} · решение человека: {review_label(item['review_status'])}")
+        # «Match» — язык фриланс-пакета: у входящих заявок сравнивать не с чем.
+        if (pack or {}).get("uses_profile_matching", True):
+            col1.write(
+                f"Match: {score(item['match_score'])} · "
+                f"решение человека: {review_label(item['review_status'])}"
+            )
+        else:
+            col1.write(f"решение человека: {review_label(item['review_status'])}")
 
         comment = st.text_input("Комментарий (необязательно)", key=f"comment_{item['analysis_id']}")
         approve_col, reject_col, _ = st.columns([1, 1, 4])

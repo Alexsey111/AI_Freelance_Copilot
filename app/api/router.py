@@ -12,6 +12,7 @@ from app.api.routes import (
     health,
     ingest,
     orders,
+    pack,
     platforms,
     profiles,
     reports,
@@ -39,6 +40,7 @@ api_v1.include_router(runs.router)
 api_v1.include_router(health.router)
 api_v1.include_router(profiles.router)
 api_v1.include_router(settings.router)
+api_v1.include_router(pack.router)
 api_v1.include_router(time_norms.router)
 api_v1.include_router(responses.router)
 api_v1.include_router(platforms.router)

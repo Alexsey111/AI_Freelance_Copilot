@@ -8,8 +8,9 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_order_service
+from app.api.dependencies import get_order_service, get_session
 from app.api.schemas.analysis import AnalysisSummaryOut
 from app.api.schemas.orders import (
     OrderCreate,
@@ -22,6 +23,7 @@ from app.domain.field_registry import RegistryError, load_registry, validate_att
 from app.domain.models.order import Order, OrderSource, OrderStatus
 from app.domain.platform_choice import UNKNOWN_SOURCE, aliases_for, known_keys
 from app.domain.services.order_service import OrderCreateInput, OrderService
+from app.infrastructure.database.repositories.profile_repository import ProfileRepository
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -198,6 +200,43 @@ def get_order(order_id: int, service: OrderService = Depends(get_order_service))
         **base.model_dump(),
         raw_input=order.raw_input if isinstance(order.raw_input, dict) else None,
     )
+
+
+@router.get(
+    "/{order_id}/card",
+    summary="Карточка решения на языке пакета",
+    description=(
+        "Текст для человека, который принимает заявку: тип обращения, сумма, срок ответа, "
+        "что делать и почему. Слова берутся из шаблона и словаря активного пакета, поэтому "
+        "для пакета «входящие заявки» там нет фрилансерских формулировок."
+    ),
+)
+def order_card(
+    order_id: int,
+    service: OrderService = Depends(get_order_service),
+    session: Session = Depends(get_session),
+):
+    order = service.get_order(order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"Заказ #{order_id} не найден")
+    analysis = service.latest_analysis(order_id)
+    if analysis is None:
+        raise HTTPException(
+            status_code=404, detail=f"У заявки #{order_id} ещё нет решения: сначала запустите разбор"
+        )
+    from app.domain.card import render_card
+    from app.domain.pack import pack_by_id
+
+    # Пакет берём у активного профиля: от него зависит и словарь, и шаблон карточки.
+    profile = ProfileRepository(session).get_active()
+    settings_pack = str(((profile.preferences if profile else {}) or {}).get("pack_id") or "freelance")
+    pack = pack_by_id(settings_pack)
+    sla = pack.defaults.get("sla_response_hours")
+    return {
+        "order_id": order_id,
+        "pack_id": pack.id,
+        "card": render_card(order, analysis, pack, sla_hours=int(sla) if sla else None),
+    }
 
 
 @router.get(

@@ -23,6 +23,13 @@ from ui import (  # noqa: E402
 client = get_client()
 st.title("Карточка заказа")
 
+# Заголовок блока разбора и строка про профиль — из пакета: у «входящих заявок»
+# профиль исполнителя не при чём, а «Endpoint №3» ничего не говорит заказчику.
+try:
+    pack = client.pack()
+except Exception:  # noqa: BLE001
+    pack = {}
+
 listing = None
 try:
     listing = client.list_orders(page=1, page_size=200)
@@ -64,11 +71,12 @@ st.write(order.get("description") or "—")
 
 with st.container(border=True):
     analysis_col1, analysis_col2 = st.columns([3, 1])
-    analysis_col1.markdown("### ИИ-анализ (Endpoint №3)")
+    analysis_col1.markdown(f"### {pack.get('analysis_title') or 'Разбор заявки'}")
     profile = None
-    with contextlib.suppress(Exception):
-        # Профиль — вспомогательная информация: без него карточка обязана открыться.
-        profile = client.active_profile()
+    if pack.get("uses_profile_matching", True):
+        with contextlib.suppress(Exception):
+            # Профиль — вспомогательная информация: без него карточка обязана открыться.
+            profile = client.active_profile()
     if profile:
         analysis_col2.caption(f"Профиль: {profile['name']} ({len(profile['skills'])} навыков)")
     if analysis_col1.button("Запустить анализ", type="primary", key=f"run_{order_id}"):
@@ -89,7 +97,41 @@ with st.container(border=True):
     except Exception as exc:  # noqa: BLE001
         st.error(str(exc))
 
-    if latest:
+    card = client.order_card(order_id) if latest else None
+    if card and card.get("card"):
+        st.markdown("### Карточка для заказчика")
+        st.caption(
+            "Тот же текст, что уходит в отчёт и в письмо: тип обращения, сумма, срок ответа, "
+            "что делать. Формулировки берутся из пакета правил, а не из кода экрана."
+        )
+        st.code(card["card"], language="text")
+        st.caption(f"пакет: {card.get('pack_id')}")
+
+    # Технический разбор (скор, навыки, черновик) — язык фриланс-пакета. Для «входящих
+    # заявок» он уезжает в свёрнутый блок: иначе на одной карточке два словаря, и заказчик
+    # видит «откликаться» там, где решение — «принять в работу».
+    freelance_pack = not card or card.get("pack_id") == "freelance"
+    if latest and not freelance_pack:
+        with st.expander("Технические детали разбора", expanded=False):
+            render_result(
+                {
+                    "match_score": latest["match_score"],
+                    "recommendation": latest["recommendation"],
+                    "reason": latest["reason"],
+                    "matched_skills": latest["matched_skills"],
+                    "missing_skills": latest["missing_skills"],
+                    "draft_reply": latest["draft_reply"],
+                    "needs_review": latest["needs_review"],
+                    "review_reason": latest["review_reason"],
+                }
+            )
+            st.caption(
+                f"Модель: {latest.get('model')} · версия промпта: {latest.get('prompt_version')} · "
+                f"решение человека: {review_label(latest.get('review_status'))}"
+            )
+            if latest.get("error"):
+                st.error(f"Ошибка при анализе: {latest['error']}")
+    elif latest:
         render_result(
             {
                 "match_score": latest["match_score"],

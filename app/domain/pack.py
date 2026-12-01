@@ -63,6 +63,9 @@ class PackSpec:
     templates: dict[str, str] = field(default_factory=dict)
     # Подписи решений и запрещённые в этом домене слова.
     vocabulary: dict[str, object] = field(default_factory=dict)
+    # Тексты для панели: подзаголовок и названия показателей. Экран читает их
+    # из пакета, иначе на одном продукте написано «фриланс», а продаётся «заявки».
+    panel: dict[str, object] = field(default_factory=dict)
     extra: dict[str, str] = field(default_factory=dict)
 
     def decisions(self) -> tuple[str, ...]:
@@ -76,12 +79,37 @@ class PackSpec:
             if key != "forbidden_words"
         }
 
+    def decision_words(self) -> dict[str, str]:
+        """Слово пакета для общего решения: `{"apply": "принять в работу"}`."""
+        words = self.words()
+        out: dict[str, str] = {}
+        for verdict, decision in self.decision_map.items():
+            if verdict in words:
+                out[str(getattr(decision, "value", decision))] = words[verdict]
+        return out
+
     def forbidden_words(self) -> tuple[str, ...]:
         raw = self.vocabulary.get("forbidden_words") or ()
         return tuple(str(item).lower() for item in raw)
 
     def template(self, name: str) -> str:
         return str(self.templates.get(name, ""))
+
+    def panel_text(self, key: str, default: str = "") -> str:
+        """Текст панели из пакета; нет — честное умолчание, а не пустая строка."""
+        value = self.panel.get(key)
+        return str(value) if value else default
+
+    def panel_kpi_all(self) -> dict[str, str]:
+        """Все подписи показателей пакета как строки: их отдаёт API и читает экран."""
+        labels = self.panel.get("kpi")
+        if not isinstance(labels, dict):
+            return {}
+        return {str(key): str(value) for key, value in labels.items()}
+
+    def panel_kpi(self, key: str, default: str) -> str:
+        labels = self.panel.get("kpi") or {}
+        return str(labels.get(key) or default)
 
 
 DEFAULT_PACK = PackSpec(
@@ -94,6 +122,24 @@ DEFAULT_PACK = PackSpec(
     },
     required_payload=(),
     review_decision="review",
+    vocabulary={"apply": "откликаться", "skip": "пропустить", "review": "на проверку"},
+    # Подписи панели у пакета по умолчанию: экран читает их так же, как у остальных.
+    panel={
+        "analysis_title": "ИИ-анализ (Endpoint №3)",
+        "subtitle": (
+            "MVP ядра системы автоматизации фриланса: заказ → ИИ-анализ соответствия профилю → "
+            "черновик отклика → ручная проверка сомнительных результатов → аудит."
+        ),
+        "kpi": {
+            "orders": "Заказов",
+            "analyses": "Анализов",
+            "review": "Ждут проверки",
+            "recommended": "Рекомендовано к отклику",
+            "valid_json": "Доля корректных JSON",
+            "review_share": "Ушло на проверку",
+            "avg_time": "Среднее время анализа",
+        },
+    },
 )
 
 PACKS: dict[str, PackSpec] = {DEFAULT_PACK.id: DEFAULT_PACK}
@@ -139,6 +185,7 @@ def _read_file(pack_id: str) -> PackSpec | None:
         defaults=dict(raw.get("defaults") or {}),
         templates={str(key): str(value) for key, value in (raw.get("templates") or {}).items()},
         vocabulary=dict(raw.get("vocabulary") or {}),
+        panel=dict(raw.get("panel") or {}),
     )
 
 
