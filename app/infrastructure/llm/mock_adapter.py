@@ -49,6 +49,8 @@ class MockProvider:
         self.calls: list[dict] = []
         # Mock тоже отдаёт usage: прогоны и тесты должны видеть расход, пусть и условный.
         self.last_usage: dict[str, int | None] = {}
+        # Одна попытка: журнал вызова не должен показывать «null» там, где повторов не было.
+        self.last_attempts = 1
 
     async def analyze_order(self, order: Order, profile: Profile) -> AnalysisResult:
         if self.delay_s:

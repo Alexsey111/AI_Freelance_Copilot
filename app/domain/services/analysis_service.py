@@ -35,6 +35,8 @@ from app.infrastructure.llm.base import (
     LLMUnavailableError,
     truncate_raw,
 )
+from app.infrastructure.llm.call_log import call_cost, log_call
+from app.infrastructure.llm.retry import NEEDS_HUMAN, RETRY_LATER, classify
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +154,7 @@ class AnalysisService:
         status = (
             AuditStatus.REVIEW.value if decision.result.needs_review else AuditStatus.SUCCESS.value
         )
+        call = self._log_llm_call("ok", timer)
         self.audit.record(
             ACTION_ANALYZE,
             input_payload=audit_input,
@@ -165,6 +168,10 @@ class AnalysisService:
                 "deterministic_score": decision.deterministic_score,
                 "provider_attempts": getattr(self.llm, "last_attempts", None),
                 "analysis_attempts": attempts,
+                "llm_request_id": call["request_id"],
+                "tokens_in": call["tokens_in"],
+                "tokens_out": call["tokens_out"],
+                "cost_rub": call["cost_rub"],
             },
             status=status,
             duration_ms=timer.duration_ms,
@@ -523,6 +530,17 @@ class AnalysisService:
             status = AuditStatus.ERROR.value
             order_status = OrderStatus.ANALYSIS_FAILED.value
 
+        # Судьба заявки — по классу ошибки, а не по типу исключения: 400/401/403/422
+        # повтор не исправит (человеку), 429/5xx/таймаут — исправит (в очередь).
+        verdict = classify(exc)
+        retry_allowed = verdict == RETRY_LATER
+        if retry_allowed is False and order_status == OrderStatus.ANALYSIS_FAILED.value:
+            # Заявка, которую нельзя повторить, не должна попасть в фильтр «разобрать»:
+            # иначе очередь будет вечно гонять заведомо мёртвый вызов.
+            order_status = OrderStatus.NEEDS_REVIEW.value
+            status = AuditStatus.REVIEW.value
+        call = self._log_llm_call(verdict if verdict in (RETRY_LATER, NEEDS_HUMAN) else "error", timer)
+
         result = AnalysisResult.review_fallback(reason, "Результат ИИ недоступен")
         analysis = self._persist(
             order=order,
@@ -540,8 +558,12 @@ class AnalysisService:
                 "analysis_id": analysis.id,
                 "needs_review": True,
                 "review_reason": reason,
-                "retry_allowed": order_status == OrderStatus.ANALYSIS_FAILED.value,
+                "retry_allowed": retry_allowed,
                 "provider_attempts": getattr(self.llm, "last_attempts", None),
+                "llm_request_id": call["request_id"],
+                "tokens_in": call["tokens_in"],
+                "tokens_out": call["tokens_out"],
+                "cost_rub": call["cost_rub"],
             },
             status=status,
             error=str(exc),
@@ -563,6 +585,23 @@ class AnalysisService:
     # ------------------------------------------------------------------ #
     # Внутреннее
     # ------------------------------------------------------------------ #
+    def _log_llm_call(self, status: str, timer) -> dict:
+        """Одна строка журнала на вызов: request_id, model, duration_ms, status, cost_rub.
+
+        Стоимость живёт здесь же, а не только в отчёте: без неё «сколько стоил прогон»
+        считается отдельным скриптом снаружи, и в базе этого числа нет.
+        """
+        usage = getattr(self.llm, "last_usage", None) or {}
+        return log_call(
+            model=getattr(self.llm, "model", None),
+            duration_ms=timer.duration_ms,
+            status=status,
+            cost=call_cost(usage, self.settings),
+            tokens_in=usage.get("tokens_in"),
+            tokens_out=usage.get("tokens_out"),
+            attempts=getattr(self.llm, "last_attempts", None),
+        )
+
     def _raw_output(self) -> str | None:
         raw = getattr(self.llm, "last_raw_output", None)
         if raw is None:

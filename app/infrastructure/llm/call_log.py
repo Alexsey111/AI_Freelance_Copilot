@@ -1,0 +1,73 @@
+"""Одна строка журнала на каждый вызов модели.
+
+Пять полей, без которых разбор инцидента начинается заново: `request_id`, `model`,
+`duration_ms`, `status`, `cost_rub`. Строка пишется и на успех, и на ошибку — иначе самая
+дорогая часть (упавшие и повторные вызовы) в журнале не видна.
+
+`request_id` берётся из прогона (`X-Run-Id`), если вызов идёт внутри прогона, иначе
+генерируется: связать строку журнала с заявкой и прогоном должно быть можно без чтения кода.
+
+Стоимость считается по прайсу из настроек (`llm_price_in_rub_per_1m` / `..._out`). Прайс
+не задан — `cost_rub: null`, а не ноль: ноль читается как «бесплатно» и усыпляет.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from collections.abc import Mapping
+
+from app.domain.run_context import current_run_id
+from app.domain.usage import cost_rub
+
+logger = logging.getLogger("llm.call")
+
+
+def new_request_id() -> str:
+    """Идентификатор вызова, когда прогона нет: строка, а не пустое место в журнале."""
+    return "req-" + uuid.uuid4().hex[:12]
+
+
+def current_request_id() -> str:
+    """`run-<id>` внутри прогона, иначе новый `req-...`."""
+    run_id = current_run_id()
+    return f"run-{run_id}" if run_id is not None else new_request_id()
+
+
+def call_cost(usage: Mapping | None, settings) -> float | None:
+    """Стоимость вызова по usage и прайсу настроек; ничего не задано — None."""
+    if not usage:
+        return None
+    return cost_rub(
+        usage.get("tokens_in"),
+        usage.get("tokens_out"),
+        price_in_rub_per_1m=getattr(settings, "llm_price_in_rub_per_1m", None),
+        price_out_rub_per_1m=getattr(settings, "llm_price_out_rub_per_1m", None),
+    )
+
+
+def log_call(
+    *,
+    model: str | None,
+    duration_ms: int,
+    status: str,
+    cost: float | None,
+    request_id: str | None = None,
+    tokens_in: int | None = None,
+    tokens_out: int | None = None,
+    attempts: int | None = None,
+) -> dict:
+    """Записать строку журнала и вернуть её же (для аудита и тестов)."""
+    payload = {
+        "request_id": request_id or current_request_id(),
+        "model": model,
+        "duration_ms": int(duration_ms),
+        "status": status,
+        "cost_rub": cost,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "attempts": attempts,
+    }
+    logger.info("llm_call %s", json.dumps(payload, ensure_ascii=False))
+    return payload
