@@ -33,6 +33,10 @@ class OrderSource(str, Enum):
     RSS = "rss"
     API = "api"
     WEBHOOK = "webhook"
+    # Каналы приёма (этап 5). Без них заявка, принятая почтой или формой, не может быть
+    # создана через API, и отчёт по каналам показывает то, чего API не умеет.
+    EMAIL = "email"
+    FORM = "form"
 
 
 @dataclass(slots=True)

@@ -359,3 +359,17 @@ def test_letter_gets_structured_amount_and_can_be_accepted():
     order = message.to_order()
     assert order.budget_min == 48000
     assert order.attributes["amount"] == 48000
+
+
+def test_api_accepts_channels_it_creates_itself(client, sample_payload):
+    """Источники каналов должны быть допустимы в API.
+
+    Иначе заявка, принятая почтой или формой, существует в базе, но её нельзя ни создать,
+    ни воспроизвести через API — а отчёт по каналам показывает то, чего API не умеет.
+    """
+    for source in ("email", "form"):
+        response = client.post(
+            "/api/v1/orders",
+            json={**sample_payload, "source": source, "external_id": f"{source}-1"},
+        )
+        assert response.status_code == 201, f"{source}: {response.text}"
