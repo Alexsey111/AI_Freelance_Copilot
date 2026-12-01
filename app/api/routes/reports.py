@@ -100,6 +100,18 @@ def _journal_rows(session: Session, since: datetime, until: datetime) -> list[di
     return journal_rows(session, since, until)
 
 
+@router.get("/journal", summary="Журнал заявок за период (JSON для экрана)")
+def journal(
+    days: int = Query(default=30, ge=1, le=365),
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    session: Session = Depends(get_session),
+):
+    since, until = _period(from_date, to_date, days)
+    rows = journal_rows(session, since, until)
+    return {"data": rows, "columns": COLUMNS, "count": len(rows)}
+
+
 @router.get("/journal.csv", summary="Журнал заявок за период в CSV (Excel открывает)")
 def journal_csv(
     days: int = Query(default=30, ge=1, le=365),

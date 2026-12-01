@@ -111,6 +111,29 @@ class ApiClient:
         params = {"hourly_rate_rub": hourly_rate_rub} if hourly_rate_rub else None
         return self._request("GET", "/api/v1/metrics", params=params)
 
+    # --- отчёты и журнал (этап 6) ---
+    def report_summary(self, days: int = 7, sla_hours: int = 4) -> dict:
+        return self._request(
+            "GET", "/api/v1/reports/summary", params={"days": days, "sla_hours": sla_hours}
+        )
+
+    def report_journal(self, days: int = 30) -> list[dict]:
+        return self._request("GET", "/api/v1/reports/journal", params={"days": days})
+
+    def report_file(self, kind: str, days: int = 30) -> bytes:
+        """CSV или XLSX как байты: Streamlit отдаёт их кнопкой скачивания."""
+        url = f"{self.base_url}/api/v1/reports/journal.{kind}"
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        response = requests.get(url, params={"days": days}, headers=headers, timeout=self.timeout)
+        if response.status_code >= 400:
+            raise ApiError(f"HTTP {response.status_code}: {response.text[:200]}", response.status_code)
+        return response.content
+
+    def send_report(self, to: str, days: int = 7, sla_hours: int = 4) -> dict:
+        return self._request(
+            "POST", "/api/v1/reports/send", json={"to": to, "days": days, "sla_hours": sla_hours}
+        )
+
     # --- система ---
     def health(self) -> dict:
         return self._request("GET", "/api/v1/health")
