@@ -18,6 +18,21 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LOG_LEVEL: INFO
+      # Каналы приёма и отправка отчётов (этапы 5-6). Пусто — канал выключен,
+      # а не «работает без подписи».
+      FORM_SECRET: ${FORM_SECRET:-}
+      EMAIL_HOST: ${EMAIL_HOST:-}
+      EMAIL_USER: ${EMAIL_USER:-}
+      EMAIL_PASSWORD: ${EMAIL_PASSWORD:-}
+      EMAIL_FOLDER: ${EMAIL_FOLDER:-INBOX}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_TLS: ${SMTP_TLS:-1}
+      SMTP_SSL: ${SMTP_SSL:-0}
+      REPORT_TO: ${REPORT_TO:-}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:

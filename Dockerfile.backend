@@ -14,6 +14,10 @@ RUN python -m pip install --upgrade pip && python -m pip install -r requirements
 
 COPY app ./app
 COPY prompts ./prompts
+# Каталоги, которые код читает во время работы: без них контейнер падает на старте —
+# `apply_migrations` ищет `migrations/`, пакеты правил лежат в `packs/`.
+COPY migrations ./migrations
+COPY packs ./packs
 COPY frontend ./frontend
 COPY scripts ./scripts
 COPY pyproject.toml README.md ./
