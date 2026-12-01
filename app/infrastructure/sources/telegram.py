@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
+from app.domain.amounts import extract_amount
 from app.domain.models.order import Order
 
 logger = logging.getLogger(__name__)
@@ -53,10 +54,12 @@ class TelegramMessage:
         lines = [line.strip() for line in (self.text or "").splitlines() if line.strip()]
         title = (lines[0] if lines else "(без текста)")[:TITLE_LIMIT]
         client = self.chat_title or self.author or str(self.chat_id)
+        amount = extract_amount(self.text or "")
         return Order(
             title=title,
             description=self.text or "",
             client_name=client,
+            budget_min=amount,
             source="telegram",
             external_id=self.external_id,
             attributes={
@@ -64,6 +67,7 @@ class TelegramMessage:
                 "channel": "telegram",
                 "request_type": "обращение",
                 "urgency": "обычная",
+                "amount": amount,
             },
         )
 

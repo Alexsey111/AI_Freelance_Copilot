@@ -37,6 +37,15 @@ class Settings(BaseSettings):
     database_url: str = DEFAULT_DATABASE_URL
     db_echo: bool = False
 
+    # --- Каналы приёма (этап 5) ---
+    # Секрет формы сайта: тело запроса подписывается HMAC-SHA256. Пусто — приём формы выключен,
+    # а не «работает без подписи». Почта задаётся переменными EMAIL_HOST/EMAIL_USER/EMAIL_PASSWORD.
+    form_secret: str = ""
+    email_host: str = ""
+    email_user: str = ""
+    email_password: str = ""
+    email_folder: str = "INBOX"
+
     # --- LLM ---
     llm_provider: str = "mock"  # mock | openai
     llm_model: str = "gpt-4o-mini"

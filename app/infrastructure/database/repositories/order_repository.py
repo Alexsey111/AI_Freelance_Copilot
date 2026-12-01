@@ -226,6 +226,28 @@ class OrderRepository:
         model = self.session.get(OrderModel, order_id)
         return _to_domain(model) if model else None
 
+    def find_by_external_id(self, source: str, external_id: str) -> Order | None:
+        """Заявка по ключу канала: на нём держится идемпотентность приёма писем и формы."""
+        if not external_id:
+            return None
+        model = self.session.execute(
+            select(OrderModel).where(
+                OrderModel.source == source, OrderModel.external_id == external_id
+            )
+        ).scalars().first()
+        return _to_domain(model) if model else None
+
+    def update_content(self, order_id: int, *, description: str, attributes: dict) -> Order | None:
+        """Дописать тело ветки и опись вложений. Статус и решение не трогаем."""
+        model = self.session.get(OrderModel, order_id)
+        if model is None:
+            return None
+        model.description = description
+        model.attributes = dict(attributes or {})
+        self.session.flush()
+        self.session.refresh(model)
+        return _to_domain(model)
+
     def find_duplicate(self, order: Order, hours: int) -> int | None:
         """Номер более раннего обращения того же клиента с той же темой внутри окна.
 

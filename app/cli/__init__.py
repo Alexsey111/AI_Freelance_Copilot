@@ -327,6 +327,108 @@ def cmd_audit_purge(args) -> int:
         session.close()
 
 
+def cmd_email_poll(args) -> int:
+    """Забрать новые письма из ящика и превратить их в заявки (этап 5).
+
+    Ящик — условие входа на объекте: заявки приходят на `info@`. Повторный запуск не создаёт
+    дублей: ключ заявки — корень ветки, а ответ в ветке дописывает тело к первой заявке.
+    """
+    import asyncio
+    import os
+    from pathlib import Path
+
+    from app.domain.ingest import ingest_email
+    from app.domain.pack import pack_by_id
+    from app.domain.rules_provider import RulesProvider
+    from app.domain.services.analysis_service import AnalysisService
+    from app.infrastructure.database.database import Database
+    from app.infrastructure.database.migrate import apply_migrations
+    from app.infrastructure.database.repositories import (
+        AnalysisRepository,
+        AuditRepository,
+        OrderRepository,
+        ProfileRepository,
+        RunRepository,
+        SettingsRepository,
+    )
+    from app.infrastructure.llm.factory import build_llm_provider
+    from app.infrastructure.llm.mock_adapter import MockProvider
+    from app.infrastructure.sources.email import EmailError, EmailSource, save_attachments
+
+    settings = get_settings()
+    source = EmailSource(
+        host=args.host or settings.email_host or os.environ.get("EMAIL_HOST", ""),
+        user=args.user or settings.email_user or os.environ.get("EMAIL_USER", ""),
+        password=args.password or settings.email_password or os.environ.get("EMAIL_PASSWORD", ""),
+        folder=args.folder or settings.email_folder or "INBOX",
+    )
+    try:
+        messages = source.poll(limit=args.limit, mark_seen=not args.keep_unread)
+    except EmailError as exc:
+        print(f"ящик не ответил: {exc}")
+        return 1
+
+    print(f"писем: {len(messages)}")
+    if not messages:
+        return 0
+
+    db_path = args.db or "data/live.db"
+    url = f"sqlite:///{Path(db_path).as_posix()}"
+    database = Database(url)
+    database.create_all()
+    apply_migrations(url)
+    created = appended = 0
+    try:
+        with database.session() as session:
+            orders = OrderRepository(session)
+            profiles = ProfileRepository(session)
+            profile = profiles.ensure_default()
+            if (profile.preferences or {}).get("pack_id") != args.pack:
+                profiles.update_profile(
+                    profile.id,
+                    {"preferences": {**(profile.preferences or {}), "pack_id": args.pack}},
+                )
+            rules = RulesProvider(
+                repository=SettingsRepository(session),
+                settings=settings,
+                pack=pack_by_id(args.pack).defaults,
+            )
+            service = AnalysisService(
+                order_repository=orders,
+                profile_repository=profiles,
+                analysis_repository=AnalysisRepository(session),
+                audit_service=AuditService(AuditRepository(session)),
+                llm_provider=MockProvider() if args.mock else build_llm_provider(settings),
+                settings=settings,
+                run_repository=RunRepository(session),
+                rules=rules,
+            )
+            for message in messages:
+                result = ingest_email(
+                    orders,
+                    message,
+                    attachments_dir=Path(args.attachments),
+                    save_attachments=save_attachments,
+                )
+                created += 1 if result.created else 0
+                appended += 1 if result.body_appended else 0
+                print(
+                    f"#{result.order.id} {result.order.title[:50]}: "
+                    f"{'новая' if result.created else 'дописано' if result.body_appended else 'уже было'}"
+                )
+                if args.analyze and result.created:
+                    outcome = asyncio.run(service.analyze_order(result.order.id))
+                    print(
+                        f"   решение: {outcome.result.recommendation.value}"
+                        f" — {outcome.result.review_reason or outcome.result.reason or ''}"
+                    )
+            session.commit()
+    finally:
+        database.dispose()
+    print(f"новых заявок: {created}, дописано в ветки: {appended}")
+    return 0
+
+
 def cmd_telegram_poll(args) -> int:
     """Забрать сообщения из Telegram и превратить их в заявки (этап 4).
 
@@ -579,6 +681,20 @@ def build_parser() -> argparse.ArgumentParser:
     tg.add_argument("--analyze", action="store_true", help="сразу разобрать новые заявки")
     tg.add_argument("--mock", action="store_true", help="mock-модель (проверка канала без трат)")
     tg.set_defaults(func=cmd_telegram_poll)
+
+    mail = sub.add_parser("email-poll", help="забрать письма из ящика в заявки")
+    mail.add_argument("--host", default=None, help="IMAP-хост; иначе EMAIL_HOST")
+    mail.add_argument("--user", default=None, help="логин; иначе EMAIL_USER")
+    mail.add_argument("--password", default=None, help="пароль приложения; иначе EMAIL_PASSWORD")
+    mail.add_argument("--folder", default=None, help="папка; по умолчанию INBOX")
+    mail.add_argument("--db", default=None, help="файл базы; по умолчанию data/live.db")
+    mail.add_argument("--pack", default="incoming-requests", help="пакет правил")
+    mail.add_argument("--limit", type=int, default=20, help="сколько писем за раз")
+    mail.add_argument("--attachments", default="data/attachments", help="куда сохранять вложения")
+    mail.add_argument("--keep-unread", action="store_true", help="не помечать письма прочитанными")
+    mail.add_argument("--analyze", action="store_true", help="сразу разобрать новые заявки")
+    mail.add_argument("--mock", action="store_true", help="mock-модель (проверка канала без трат)")
+    mail.set_defaults(func=cmd_email_poll)
     return parser
 
 
