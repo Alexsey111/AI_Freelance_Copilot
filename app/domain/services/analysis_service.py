@@ -15,8 +15,20 @@ import json
 import logging
 from dataclasses import dataclass
 
-from app.config import Settings, get_settings
 from app.domain.intake import intake_facts
+from app.domain.llm_contract import (
+    NEEDS_HUMAN,
+    PROMPT_VERSION,
+    RETRY_LATER,
+    LLMError,
+    LLMInvalidResponseError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+    call_cost,
+    classify,
+    log_call,
+    truncate_raw,
+)
 from app.domain.matching import extract_skills, match_order_to_profile
 from app.domain.models.analysis import (
     Analysis,
@@ -27,19 +39,10 @@ from app.domain.models.analysis import (
 from app.domain.models.audit import AuditStatus
 from app.domain.models.order import Order, OrderStatus
 from app.domain.pack import PackSpec, pack_by_id
+from app.domain.ports import SettingsLike, default_settings
 from app.domain.rules_provider import RulesProvider
 from app.domain.services.audit_service import AuditService, AuditTimer
 from app.domain.usage import Spend, format_cost
-from app.infrastructure.llm.base import (
-    PROMPT_VERSION,
-    LLMError,
-    LLMInvalidResponseError,
-    LLMTimeoutError,
-    LLMUnavailableError,
-    truncate_raw,
-)
-from app.infrastructure.llm.call_log import call_cost, log_call
-from app.infrastructure.llm.retry import NEEDS_HUMAN, RETRY_LATER, classify
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +79,7 @@ class AnalysisService:
         analysis_repository,
         audit_service: AuditService,
         llm_provider,
-        settings: Settings | None = None,
+        settings: SettingsLike | None = None,
         run_repository=None,
         session=None,
         rules: RulesProvider | None = None,
@@ -86,7 +89,7 @@ class AnalysisService:
         self.analyses = analysis_repository
         self.audit = audit_service
         self.llm = llm_provider
-        self.settings = settings or get_settings()
+        self.settings = settings or default_settings()
         # Один источник решающих чисел: база (окно) -> установка -> пак -> умолчание.
         # Без него окно настроек меняло подпись, а движок считал по конфигу.
         self.rules = rules or RulesProvider(settings=self.settings)

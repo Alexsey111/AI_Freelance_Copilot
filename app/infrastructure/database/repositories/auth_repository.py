@@ -12,6 +12,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.domain.models.api_key import ApiKeyRecord  # noqa: F401  (реэкспорт для старых импортов)
 from app.domain.models.user import User
 from app.infrastructure.database.models import (
     ApiKeyModel,
@@ -27,16 +28,6 @@ class SessionRecord:
     user_id: int
     expires_at: datetime
     revoked_at: datetime | None
-
-
-@dataclass(slots=True)
-class ApiKeyRecord:
-    id: int
-    name: str
-    role: str
-    is_active: bool
-    created_at: datetime | None
-    last_used_at: datetime | None
 
 
 class AuthRepository:

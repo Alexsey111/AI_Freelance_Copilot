@@ -17,11 +17,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from app.config import DATA_DIR, Settings, get_settings
 from app.domain.actor import ROLE_LEVELS, Principal, role_at_least
+from app.domain.models.api_key import ApiKeyRecord
 from app.domain.models.user import User
-from app.infrastructure.database.repositories.auth_repository import ApiKeyRecord
-from app.infrastructure.security import (
+from app.domain.ports import SettingsLike, default_settings
+from app.domain.security import (
     PasswordTooShort,
     generate_password,
     hash_password,
@@ -33,7 +33,24 @@ from app.infrastructure.security import (
 
 logger = logging.getLogger(__name__)
 
-FIRST_ADMIN_FILE = DATA_DIR / "first-admin-password.txt"
+
+class NullAudit:
+    """Аудит-заглушка: когда корень сборки не передал настоящий.
+
+    Не молчит совсем: пишет в лог, что событие не попало в журнал базы. Иначе отсутствие
+    аудита выглядит как «ничего не происходило».
+    """
+
+    def record(self, action: str, **payload) -> None:
+        logger.debug("аудит не подключён: %s %s", action, payload)
+
+    def start_timer(self, action: str):  # совместимость с AuditService.start_timer
+        logger.debug("аудит не подключён: таймер %s", action)
+        return None
+
+# Куда писать пароль первого администратора, если рядом с базой писать нельзя
+# (установка без файловой базы). По умолчанию — рядом с базой, см. `_password_file`.
+FIRST_ADMIN_FILE = Path("data") / "first-admin-password.txt"
 
 
 class AuthError(Exception):
@@ -77,21 +94,15 @@ class AuthService:
         self,
         users,
         sessions,
-        settings: Settings | None = None,
+        settings: SettingsLike | None = None,
         audit=None,
     ) -> None:
         self.users = users
         self.sessions = sessions
-        self.settings = settings or get_settings()
+        self.settings = settings or default_settings()
         # Аудит обязателен для входа/выхода: без него не видно, кто и когда входил.
-        if audit is None:
-            from app.domain.services.audit_service import AuditService
-            from app.infrastructure.database.repositories.audit_repository import (
-                AuditRepository,
-            )
-
-            audit = AuditService(AuditRepository(sessions.session))
-        self.audit = audit
+        # Кто именно пишет аудит, решает корень сборки: домен не знает про репозитории.
+        self.audit = audit if audit is not None else NullAudit()
 
     # --- первый запуск ---
     def bootstrap(self) -> str | None:

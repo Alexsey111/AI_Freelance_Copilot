@@ -18,8 +18,8 @@ from app.api.schemas.orders import (
     OrderListResponse,
     OrderOut,
 )
-from app.domain.models.order import Order, OrderSource, OrderStatus
 from app.domain.field_registry import RegistryError, load_registry, validate_attributes
+from app.domain.models.order import Order, OrderSource, OrderStatus
 from app.domain.platform_choice import UNKNOWN_SOURCE, aliases_for, known_keys
 from app.domain.services.order_service import OrderCreateInput, OrderService
 

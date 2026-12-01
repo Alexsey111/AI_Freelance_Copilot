@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.infrastructure.database.backup import BackupError, backup_database, default_backup_dir
@@ -87,7 +87,7 @@ def apply_migrations(url: str, snapshot: bool = True) -> list[str]:
         "pending_before": [],
         "error": None,
         "snapshot": None,
-        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "checked_at": datetime.now(UTC).isoformat(),
     }
     if path is None or not path.exists():
         return []

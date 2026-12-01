@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 DEFAULT_BACKUP_DIRNAME = "backups"
@@ -55,7 +55,7 @@ class BackupInfo:
 
 
 def _now_stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    return datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
 
 
 def _connect_ro(path: Path) -> sqlite3.Connection:
@@ -103,7 +103,7 @@ def inspect(path: Path | str) -> BackupInfo:
     stat = path.stat()
     return BackupInfo(
         path=str(path),
-        created_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+        created_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
         size_bytes=stat.st_size,
         quick_check=quick_check,
         counts=counts,
@@ -273,7 +273,7 @@ def backup_status(db_path: Path | str | None, backup_dir: Path | str | None = No
     last = backups[-1] if backups else None
     age_hours = None
     if last is not None:
-        age_seconds = datetime.now(timezone.utc).timestamp() - last.stat().st_mtime
+        age_seconds = datetime.now(UTC).timestamp() - last.stat().st_mtime
         age_hours = round(age_seconds / 3600, 2)
     return {
         "backup_dir": str(backup_dir),

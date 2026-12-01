@@ -117,3 +117,10 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Кэшированный доступ к настройкам (переопределяется в тестах)."""
     return Settings()
+
+
+# Домен получает настройки через протокол (app.domain.ports): здесь же — точка, где
+# конкретная реализация регистрируется один раз для всей установки.
+from app.domain.ports import set_settings_factory  # noqa: E402
+
+set_settings_factory(get_settings)

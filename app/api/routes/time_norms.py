@@ -10,12 +10,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 
 from app.api.dependencies import get_app_settings, get_session
 from app.domain.skills_catalog import all_skills, catalog
 from app.domain.time_norms import guess_norm, workload
-from app.infrastructure.database.models import OrderModel
+from app.infrastructure.database.repositories.order_repository import OrderRepository
 from app.infrastructure.database.repositories.settings_repository import SettingsRepository
 from app.infrastructure.database.repositories.time_norm_repository import TimeNormRepository
 
@@ -141,9 +140,7 @@ def week_workload(
 ) -> WorkloadOut:
     """Часы по типам задач по заказам, взятым в работу (approved)."""
     norms = TimeNormRepository(session).ensure_seeded()
-    rows = session.execute(
-        select(OrderModel).where(OrderModel.status == "approved")
-    ).scalars().all()
+    rows = OrderRepository(session).approved()
 
     items: list[dict] = []
     for row in rows:

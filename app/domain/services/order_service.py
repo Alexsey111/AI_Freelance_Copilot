@@ -9,11 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from app.config import Settings, get_settings
 from app.domain.models.audit import AuditStatus
 from app.domain.models.order import Order
+from app.domain.ports import SettingsLike, default_settings
 from app.domain.services.audit_service import AuditService, AuditTimer
-from app.infrastructure.sources.base import ExternalOrder, normalize_external_order
+from app.domain.sources import ExternalOrder, normalize_external_order
 
 ACTION_CREATE = "create_order"
 ACTION_LIST = "list_orders"
@@ -56,13 +56,13 @@ class OrderService:
         self,
         order_repository,
         audit_service: AuditService,
-        settings: Settings | None = None,
+        settings: SettingsLike | None = None,
         analysis_repository=None,
     ) -> None:
         self.orders = order_repository
         self.audit = audit_service
         self.analyses = analysis_repository
-        self.settings = settings or get_settings()
+        self.settings = settings or default_settings()
 
     # --- Endpoint №1: создание (ТЗ §9) ---
     def create_order(self, payload: OrderCreateInput) -> Order:

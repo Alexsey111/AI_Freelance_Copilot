@@ -24,25 +24,15 @@ DOMAIN_FORBIDDEN = ("app.api", "app.infrastructure", "app.config")
 # миграция начинает требовать правки роутера.
 API_FORBIDDEN = ("app.infrastructure.database.models",)
 
-# Долги домена: файл -> модуль, который он импортирует не по слою.
-KNOWN_DOMAIN_VIOLATIONS = {
-    ("app/domain/services/analysis_service.py", "app.config"),
-    ("app/domain/services/analysis_service.py", "app.infrastructure.llm.base"),
-    ("app/domain/services/analysis_service.py", "app.infrastructure.llm.call_log"),
-    ("app/domain/services/analysis_service.py", "app.infrastructure.llm.retry"),
-    ("app/domain/services/auth_service.py", "app.config"),
-    ("app/domain/services/auth_service.py", "app.infrastructure.security"),
-    ("app/domain/services/auth_service.py", "app.infrastructure.database.repositories.audit_repository"),
-    ("app/domain/services/auth_service.py", "app.infrastructure.database.repositories.auth_repository"),
-    ("app/domain/services/order_service.py", "app.config"),
-    ("app/domain/services/order_service.py", "app.infrastructure.sources.base"),
-}
+# Долг домена закрыт 01.12.2026: сервисы берут настройки через протокол, ошибки и стоимость
+# модели — из `app.domain.llm_contract`, пароли и токены — из `app.domain.security`,
+# нормализацию заказов — из `app.domain.sources`. Список пуст намеренно: любое новое
+# нарушение — красный тест, а не «ещё один пункт долга».
+KNOWN_DOMAIN_VIOLATIONS: set[tuple[str, str]] = set()
 
-# Долги API: чтение ORM-моделей напрямую из роутеров.
-KNOWN_API_VIOLATIONS = {
-    ("app/api/routes/responses.py", "app.infrastructure.database.models"),
-    ("app/api/routes/time_norms.py", "app.infrastructure.database.models"),
-}
+# Долг API закрыт 01.12.2026: журнал откликов и загрузка недели ходят через репозитории
+# (`ResponseRepository`, `OrderRepository.approved`), а не через ORM-модели.
+KNOWN_API_VIOLATIONS: set[tuple[str, str]] = set()
 
 
 def _imports_of(path: Path) -> list[str]:
@@ -86,6 +76,22 @@ def test_api_has_no_new_violations():
     )
 
 
+def test_api_is_actually_clean():
+    found = violations(ROOT / "app" / "api", API_FORBIDDEN, relative_to=ROOT)
+    assert not found, "API трогает ORM-модели: " + ", ".join(
+        f"{path} -> {module}" for path, module in sorted(found)
+    )
+
+
+def test_domain_is_actually_clean():
+    """Домен без долга: если список снова заполнится, этот тест объяснит, что произошло."""
+    found = violations(ROOT / "app" / "domain", DOMAIN_FORBIDDEN, relative_to=ROOT)
+    assert not found, (
+        "домен обязан быть чистым; ввозврат долга — осознанное решение, а не случайность: "
+        + ", ".join(f"{path} -> {module}" for path, module in sorted(found))
+    )
+
+
 def test_debt_count_is_known():
     """Долг должен уменьшаться осознанно: закрыл нарушение — убери строку из списка."""
     domain = violations(ROOT / "app" / "domain", DOMAIN_FORBIDDEN, relative_to=ROOT)
@@ -123,3 +129,44 @@ def test_gate_ignores_mentions_in_strings_and_comments(tmp_path):
         encoding="utf-8",
     )
     assert violations(package, DOMAIN_FORBIDDEN) == set()
+
+
+def test_domain_imports_without_sqlalchemy_or_config(tmp_path):
+    """Приёмка портов: ядро грузится там, где нет ни базы, ни установки.
+
+    Проверка на уровне процесса: блокируем импорты `sqlalchemy`, `app.config`,
+    `app.infrastructure`, `fastapi` и загружаем сервисы. Если домен снова потянет
+    инфраструктуру, тест покраснеет с именем запрещённого модуля.
+    """
+    import subprocess
+    import sys
+
+    script = """
+import sys
+from importlib.abc import MetaPathFinder
+
+BLOCKED = {"sqlalchemy", "app.config", "app.infrastructure", "app.api", "fastapi", "starlette"}
+
+class Block(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        root = fullname.split(".")[0]
+        if root in BLOCKED or fullname in BLOCKED:
+            raise ImportError(f"заблокирован импорт: {fullname}")
+        return None
+
+sys.meta_path.insert(0, Block())
+
+import app.domain.services.analysis_service as analysis
+import app.domain.services.order_service as orders
+import app.domain.services.auth_service as auth
+import app.domain.field_registry as registry
+import app.domain.pack as pack
+import app.domain.llm_contract as contract
+
+print("ok")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stderr.strip()[-2000:]
+    assert "ok" in result.stdout

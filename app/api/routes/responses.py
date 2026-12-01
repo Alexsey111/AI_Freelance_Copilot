@@ -12,12 +12,10 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
 
 from app.api.dependencies import get_session
-from app.domain.models.order import OrderStatus
 from app.domain.responses import LABELS, STATUSES, funnel
-from app.infrastructure.database.models import OrderModel, ResponseModel
+from app.infrastructure.database.repositories.response_repository import ResponseRepository
 
 router = APIRouter(prefix="/responses", tags=["responses"])
 
@@ -56,7 +54,7 @@ class FunnelOut(BaseModel):
     cost_per_sent: float | None = None
 
 
-def _to_out(row: ResponseModel, title: str) -> ResponseOut:
+def _to_out(row, title: str) -> ResponseOut:
     return ResponseOut(
         id=row.id,
         order_id=row.order_id,
@@ -72,21 +70,9 @@ def _to_out(row: ResponseModel, title: str) -> ResponseOut:
 
 @router.get("", response_model=list[ResponseOut], summary="Журнал откликов")
 def list_responses(session=Depends(get_session), limit: int = 100) -> list[ResponseOut]:
-    rows = (
-        session.execute(select(ResponseModel).order_by(ResponseModel.id.desc()).limit(limit))
-        .scalars()
-        .all()
-    )
-    titles = (
-        {
-            row.id: row.title
-            for row in session.execute(
-                select(OrderModel).where(OrderModel.id.in_([r.order_id for r in rows]))
-            ).scalars()
-        }
-        if rows
-        else {}
-    )
+    repo = ResponseRepository(session)
+    rows = repo.recent(limit)
+    titles = repo.titles_for([row.order_id for row in rows])
     return [_to_out(row, titles.get(row.order_id, "(заказ удалён)")) for row in rows]
 
 
@@ -96,49 +82,41 @@ def add_response(payload: ResponseIn, session=Depends(get_session)) -> ResponseO
         raise HTTPException(
             status_code=422, detail=f"Недопустимый статус: допустимо {', '.join(STATUSES)}"
         )
-    order = session.get(OrderModel, payload.order_id)
+    repo = ResponseRepository(session)
+    order = repo.order(payload.order_id)
     if order is None:
         raise HTTPException(status_code=404, detail=f"Заказ #{payload.order_id} не найден")
-    today = datetime.now(UTC).date()
-    existing = session.execute(
-        select(ResponseModel).where(
-            ResponseModel.order_id == payload.order_id,
-            ResponseModel.platform == payload.platform,
-            func.date(ResponseModel.sent_at) == today.isoformat(),
-        )
-    ).scalars().first()
+    # Повторный отклик на ту же заявку в тот же день — исправление первого факта,
+    # а не второй платный отклик (на биржах попытка стоит денег).
+    existing = repo.find_same_day(
+        payload.order_id, payload.platform, datetime.now(UTC).date()
+    )
     if existing is not None:
-        # Повторный ответ на ту же заявку в тот же день — исправление первого факта.
-        # На биржах отклик платный: двойной клик не должен стоить дважды.
-        existing.status = payload.status
+        repo.apply_status(existing, payload.status)
         if payload.cost_rub is not None:
             existing.cost_rub = payload.cost_rub
         if payload.note is not None:
             existing.note = payload.note
-        if payload.status == "hired":
-            order.status = OrderStatus.APPROVED.value
-        session.commit()
-        session.refresh(existing)
+        repo.commit()
+        repo.refresh(existing)
         return _to_out(existing, order.title)
-    row = ResponseModel(
+    row = repo.create(
         order_id=payload.order_id,
         platform=payload.platform,
-        sent_at=datetime.now(UTC),
         cost_rub=payload.cost_rub,
         status=payload.status,
         note=payload.note,
     )
-    session.add(row)
-    if payload.status == "hired":
-        order.status = OrderStatus.APPROVED.value
-    session.commit()
-    session.refresh(row)
+    repo.apply_status(row, payload.status)
+    repo.commit()
+    repo.refresh(row)
     return _to_out(row, order.title)
 
 
 @router.patch("/{response_id}", response_model=ResponseOut, summary="Обновить статус отклика")
 def update_response(response_id: int, payload: dict, session=Depends(get_session)) -> ResponseOut:
-    row = session.get(ResponseModel, response_id)
+    repo = ResponseRepository(session)
+    row = repo.get(response_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Отклик #{response_id} не найден")
     status = str(payload.get("status", row.status))
@@ -146,22 +124,20 @@ def update_response(response_id: int, payload: dict, session=Depends(get_session
         raise HTTPException(
             status_code=422, detail=f"Недопустимый статус: допустимо {', '.join(STATUSES)}"
         )
-    row.status = status
+    repo.apply_status(row, status)
     if "cost_rub" in payload and payload["cost_rub"] is not None:
         row.cost_rub = float(payload["cost_rub"])
-    session.commit()
-    session.refresh(row)
-    order = session.get(OrderModel, row.order_id)
+    repo.commit()
+    repo.refresh(row)
+    order = repo.order(row.order_id)
     return _to_out(row, order.title if order else "(заказ удалён)")
 
 
 @router.get("/funnel", response_model=FunnelOut, summary="Воронка: цена одного найма")
 def responses_funnel(session=Depends(get_session)) -> FunnelOut:
-    rows = session.execute(select(ResponseModel)).scalars().all()
-    money = {
-        order.id: float(order.budget_min or order.budget_max or 0.0)
-        for order in session.execute(select(OrderModel)).scalars()
-    }
+    repo = ResponseRepository(session)
+    rows = repo.all_rows()
+    money = repo.order_money()
     stats = funnel(
         [
             {"status": row.status, "cost_rub": row.cost_rub, "money": money.get(row.order_id, 0.0)}

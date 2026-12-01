@@ -162,7 +162,7 @@ def test_rotation_keeps_requested_number_of_copies(tmp_path):
     assert len(kept) == 2
     assert len(removed) == 3
     assert [item.name for item in kept] == ["backup-20261203-120000.db", "backup-20261204-120000.db"]
-    assert not kept[0].with_suffix(".json").exists() is False  # боковой файл остался у живой копии
+    assert kept[0].with_suffix(".json").exists() is not False  # боковой файл остался у живой копии
 
 
 def test_rehearsal_restores_into_separate_folder(tmp_path):

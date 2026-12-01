@@ -224,6 +224,17 @@ class OrderRepository:
         model = self.session.get(OrderModel, order_id)
         return _to_domain(model) if model else None
 
+    def approved(self) -> list[Order]:
+        """Заявки в работе: по ним считается загрузка недели (ТЗ §26)."""
+        models = (
+            self.session.execute(
+                select(OrderModel).where(OrderModel.status == OrderStatus.APPROVED.value)
+            )
+            .scalars()
+            .all()
+        )
+        return [_to_domain(model) for model in models]
+
     def list(
         self,
         *,

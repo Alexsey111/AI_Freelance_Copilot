@@ -1,8 +1,12 @@
-"""Абстракция LLM (ТЗ §16) и разбор её ответа.
+"""Промпты и разбор ответа модели (инфраструктурный слой).
 
-Контракт принципиальный: провайдер возвращает либо валидный AnalysisResult,
-либо поднимает LLMError. Произвольный текст наружу не выходит --- невалидный
-JSON превращается в ошибку и уходит в ручную проверку (ТЗ §29.3).
+Ошибки вызова, политика повтора и стоимость живут в домене (`app.domain.llm_contract`)
+и импортируются сюда: сервис анализа не должен зависеть от инфраструктуры, а адаптер
+провайдера — должен. Имена реэкспортированы, чтобы адаптеры и тесты не меняли импорты.
+
+Контракт провайдера принципиальный: он возвращает либо валидный `AnalysisResult`, либо
+поднимает `LLMError`. Произвольный текст наружу не выходит — невалидный JSON становится
+ошибкой и уходит в ручную проверку (ТЗ §29.3).
 """
 
 from __future__ import annotations
@@ -17,17 +21,22 @@ from pydantic import ValidationError
 
 from app.config import PROMPTS_DIR
 from app.domain.intake import intake_facts
+from app.domain.llm_contract import (  # noqa: F401  (реэкспорт для адаптеров)
+    PROMPT_VERSION,
+    RAW_OUTPUT_LIMIT,
+    LLMError,
+    LLMInvalidResponseError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+    truncate_raw,
+)
 from app.domain.models.analysis import AnalysisResult, DecisionEnvelope
 from app.domain.models.order import Order
 from app.domain.models.profile import Profile
 from app.domain.privacy import mask_order_payload
 
-PROMPT_VERSION = "v1.0"
 PROMPT_FILE = "order_analysis.txt"
 
-# Домен задаётся профилем (`preferences.domain`), а не правкой кода: один движок
-# обслуживает и разбор фриланс-заказов, и приём входящих заявок компании.
-#   файл промпта, версия промпта, системная строка
 PROMPT_DOMAINS: dict[str, tuple[str, str, str]] = {
     "freelance": (
         PROMPT_FILE,
@@ -53,26 +62,6 @@ def prompt_for_domain(domain: str | None) -> tuple[str, str, str]:
     key = (domain or "freelance").strip().lower()
     return PROMPT_DOMAINS.get(key, PROMPT_DOMAINS["freelance"])
 
-# Сколько первых/последних символов "сырого" ответа модели хранить в audit/analyses.
-RAW_OUTPUT_LIMIT = 20000
-
-
-class LLMError(RuntimeError):
-    """Базовая ошибка LLM-слоя. Любая такая ошибка -> ручная проверка (ТЗ §14.5)."""
-
-
-class LLMUnavailableError(LLMError):
-    """Провайдер не сконфигурирован/недоступен (нет ключа, сеть, 401/403/5xx)."""
-
-
-class LLMTimeoutError(LLMError):
-    """Провайдер не ответил в отведённое время (ТЗ §8, пример error="LLM timeout")."""
-
-
-class LLMInvalidResponseError(LLMError):
-    """Модель вернула невалидный JSON или JSON, не соответствующий схеме (ТЗ §29.3)."""
-
-
 @runtime_checkable
 class LLMProvider(Protocol):
     """Интерфейс провайдера (ТЗ §16)."""
@@ -85,14 +74,13 @@ class LLMProvider(Protocol):
         ...
 
 
-@dataclass(slots=True)
+@dataclass
 class OrderAnalysisPrompt:
     """Готовый промпт: системная часть + пользовательская часть + версия."""
 
     system: str
     user: str
     version: str = PROMPT_VERSION
-
 
 def load_prompt_template(
     prompts_dir: Path | None = None, filename: str = PROMPT_FILE
@@ -103,7 +91,6 @@ def load_prompt_template(
     if not path.exists():  # pragma: no cover - защита от битой поставки
         raise LLMError(f"Не найден файл промпта: {path}")
     return path.read_text(encoding="utf-8")
-
 
 def build_order_prompt(
     order: Order,
@@ -169,7 +156,6 @@ def build_order_prompt(
     )
     return OrderAnalysisPrompt(system=system, user=user, version=version)
 
-
 def extract_json_object(raw: str) -> dict:
     """Достать JSON-объект из ответа модели.
 
@@ -197,7 +183,6 @@ def extract_json_object(raw: str) -> dict:
     if not isinstance(payload, dict):
         raise LLMInvalidResponseError("Модель вернула JSON не-объект")
     return payload
-
 
 def parse_analysis_result(raw: str, pack=None, domain: str | None = None) -> AnalysisResult:
     """Превратить сырой ответ модели в строгий AnalysisResult (ТЗ §12).
@@ -229,10 +214,3 @@ def parse_analysis_result(raw: str, pack=None, domain: str | None = None) -> Ana
         raise LLMInvalidResponseError(
             f"Ответ модели не соответствует схеме AnalysisResult: {exc.error_count()} ошибок"
         ) from exc
-
-
-def truncate_raw(raw: str | None, limit: int = RAW_OUTPUT_LIMIT) -> str | None:
-    """Ограничить размер "сырого" ответа, сохраняемого в БД."""
-    if raw is None:
-        return None
-    return raw if len(raw) <= limit else raw[:limit] + "\n...[обрезано]"

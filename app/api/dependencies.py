@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from fastapi import Depends, HTTPException, Request
 
 from app.config import Settings, get_settings
+from app.domain.rules_provider import RulesProvider
 from app.domain.services.analysis_service import AnalysisService
 from app.domain.services.audit_service import AuditService
 from app.domain.services.auth_service import AuthService
@@ -28,7 +29,6 @@ from app.infrastructure.database.repositories import (
     UserRepository,
 )
 from app.infrastructure.database.repositories.settings_repository import SettingsRepository
-from app.domain.rules_provider import RulesProvider
 
 
 def get_database(request: Request) -> Database:
