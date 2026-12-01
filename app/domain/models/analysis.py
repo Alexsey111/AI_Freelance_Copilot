@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -40,6 +41,9 @@ class AnalysisResult(BaseModel):
     draft_reply: str | None = None
     needs_review: bool
     review_reason: str | None = None
+    # Данные пакета, не ставшие типовыми полями. Хранятся как есть, чтобы новый домен
+    # не требовал новой колонки и новой миграции.
+    payload: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_review_consistency(self) -> AnalysisResult:
@@ -67,6 +71,61 @@ class AnalysisResult(BaseModel):
         return self
 
     @classmethod
+    def from_envelope(cls, envelope: DecisionEnvelope, pack) -> AnalysisResult:
+        """Спроецировать конверт пакета в типовой результат для интерфейса.
+
+        Ошибки здесь — не «модель плохая», а «пакет и модель не договорились»: неизвестный
+        вердикт или отсутствующее обязательное поле. Их поднимает разбор ответа и переводит
+        в `LLMInvalidResponseError`, то есть заявка уходит человеку, а не роняет прогон.
+        """
+        decision = (envelope.decision or "").strip().lower()
+        if decision not in pack.decision_map:
+            raise ValueError(
+                f"пакет «{pack.label}» не знает вердикт «{decision}»; "
+                f"допустимо: {', '.join(pack.decisions())}"
+            )
+        for name in pack.required_payload:
+            if envelope.payload.get(name) in (None, "", [], {}):
+                raise ValueError(f"пакет «{pack.label}» требует поле «{name}» в payload")
+
+        recommendation = pack.decision_map[decision]
+        payload = dict(envelope.payload)
+        needs_review = bool(envelope.needs_review) or recommendation is Recommendation.REVIEW
+        if pack.review_decision and decision == pack.review_decision:
+            needs_review = True
+
+        # Скор соответствия берётся только из поля пакета. Уверенность модели — её
+        # самооценка, а не совпадение с профилем: подставлять её значит выдавать
+        # «модель уверена» за «заявка подходит».
+        score = payload.get(pack.score_field)
+        try:
+            score_value = float(score) if score is not None else None
+        except (TypeError, ValueError):
+            score_value = None
+        if score_value is not None and not 0.0 <= score_value <= 1.0:
+            score_value = None
+
+        def _skills(name: str) -> list[str]:
+            raw = payload.get(name) or []
+            if not isinstance(raw, (list, tuple)):
+                return []
+            return [str(item) for item in raw][:50]
+
+        draft = payload.get(pack.draft_field)
+        review_reason = (payload.get("review_reason") or envelope.reason) if needs_review else None
+        return cls(
+            match_score=score_value,
+            recommendation=recommendation,
+            reason=envelope.reason,
+            matched_skills=_skills(pack.matched_field),
+            missing_skills=_skills(pack.missing_field),
+            draft_reply=None if needs_review else draft,
+            needs_review=needs_review,
+            review_reason=review_reason,
+            payload=payload,
+        )
+
+    @classmethod
     def review_fallback(cls, review_reason: str, reason: str) -> AnalysisResult:
         """Безопасный результат для случаев §14.2/§14.3/§14.5 (невалидный JSON, ошибка LLM,
         не удалось определить соответствие). Ничего не выдумывает.
@@ -81,6 +140,23 @@ class AnalysisResult(BaseModel):
             needs_review=True,
             review_reason=review_reason,
         )
+
+
+class DecisionEnvelope(BaseModel):
+    """Конверт ответа модели: одинаковый для любого пакета.
+
+    Модель отвечает не фрилансовым набором полей, а «что решил + почему + данные».
+    Всё, что относится к домену, лежит в `payload` и проверяется пакетом, а не этим
+    классом. Благодаря этому новый пакет не требует правки контракта.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    decision: str
+    reason: str
+    needs_review: bool = False
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -105,6 +181,12 @@ class Analysis:
     model: str | None = None
     prompt_version: str | None = None
     error: str | None = None
+    # Данные пакета, не ставшие колонками (миграция 0015).
+    payload: dict | None = None
+    # Расход вызова модели: NULL — неизвестно, а не «бесплатно».
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    cost_rub: float | None = None
     created_at: datetime | None = None
 
     def __post_init__(self) -> None:

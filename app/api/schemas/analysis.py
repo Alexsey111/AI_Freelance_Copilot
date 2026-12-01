@@ -77,6 +77,12 @@ class AnalysisOut(BaseModel):
     model: str | None = None
     prompt_version: str | None = None
     error: str | None = None
+    # Расход вызова модели: null — неизвестно (нет прайса), а не «бесплатно».
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    cost_rub: float | None = None
+    # Данные пакета, не ставшие колонками: у фриланса пусто, у другого домена — его поля.
+    payload: dict | None = None
     created_at: datetime | None = None
 
 

@@ -89,6 +89,11 @@ def metrics(
             "json_valid_rate": snapshot.json_valid_rate,
             "review_share": snapshot.review_share,
             "apply_share": snapshot.apply_share,
+            "spent_today_rub": snapshot.spent_today_rub,
+            "spent_today_analyses": snapshot.spent_today_analyses,
+            "spent_today_priced": snapshot.spent_today_priced,
+            "daily_budget_rub": snapshot.daily_budget_rub,
+            "budget_exhausted": snapshot.budget_exhausted,
             "economy": EconomyOut(**snapshot.economy(hourly_rate_rub)),
         }
     )

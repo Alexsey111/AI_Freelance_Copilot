@@ -251,3 +251,38 @@ def test_settings_password_is_used_for_bootstrap():
             assert _login(client, TEST_ADMIN_USERNAME, "bootstrap-pass-1").status_code == 200
     finally:
         app.state.database.dispose()
+
+
+def test_bootstrap_does_not_overwrite_password_file_of_another_database(tmp_path, monkeypatch):
+    """Пароль первого админа пишется рядом с его базой и не затирает чужой файл.
+
+    Регрессия с живой системы: запуск приложения на временной базе перезаписывал
+    `data/first-admin-password.txt`, и владелец оставался без входа — файл больше
+    не совпадал с базой.
+    """
+    from app.domain.services import auth_service
+
+    repo_file = tmp_path / "data" / "first-admin-password.txt"
+    repo_file.parent.mkdir(parents=True, exist_ok=True)
+    repo_file.write_text("Пользователь: admin\nПароль: ЖИВОЙ-ПАРОЛЬ\n", encoding="utf-8")
+    monkeypatch.setattr(auth_service, "FIRST_ADMIN_FILE", repo_file)
+
+    db_path = tmp_path / "tmp" / "scratch.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        database_url=f"sqlite:///{db_path.as_posix()}",
+        llm_provider="mock",
+        auth_bootstrap_password="",  # пусто -> пароль генерируется и пишется в файл
+    )
+    app = create_app(settings)
+    try:
+        with TestClient(app):
+            pass
+    finally:
+        app.state.database.dispose()
+
+    assert "ЖИВОЙ-ПАРОЛЬ" in repo_file.read_text(encoding="utf-8"), "чужой файл перезаписан"
+    next_to_db = db_path.parent / f"{db_path.stem}.first-admin-password.txt"
+    assert next_to_db.exists(), "пароль новой базы должен лежать рядом с ней"

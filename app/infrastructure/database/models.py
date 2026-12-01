@@ -49,6 +49,9 @@ class OrderModel(Base):
     # и экрана "Требуют проверки". Держится в синхроне с status == "needs_review".
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     raw_input: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Поля пакета, у которых нет своей колонки (миграция 0016): список допустимых ключей
+    # лежит в packs/<пакет>/pack.json, проверяется на входе.
+    attributes: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Когда заказ опубликован на площадке (миграция 0002). NULL — неизвестно.
     published_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
@@ -211,6 +214,13 @@ class AnalysisModel(Base):
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Расход вызова, из которого получено решение (миграция 0014). NULL — неизвестно
+    # (запись до миграции или провайдер не отдал usage), а не «бесплатно».
+    tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_rub: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Данные пакета, не ставшие колонками (миграция 0015).
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Прогон, в котором получено решение (миграция 0001). NULL — запись до появления прогонов.
     run_id: Mapped[int | None] = mapped_column(
         ForeignKey("runs.id"), nullable=True, index=True
@@ -325,6 +335,9 @@ class SettingAuditModel(Base):
     new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     changed_by: Mapped[str] = mapped_column(String(64), default="user", nullable=False)
+    # Под каким пакетом правил сделано изменение (миграция 0015): без этого через месяц
+    # не понять, чья это ставка — фрилансера или SLA поддержки.
+    pack_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class TimeNormModel(Base):

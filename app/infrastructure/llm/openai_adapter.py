@@ -20,6 +20,7 @@ import time
 from app.domain.models.analysis import AnalysisResult
 from app.domain.models.order import Order
 from app.domain.models.profile import Profile
+from app.domain.pack import pack_by_id
 from app.infrastructure.llm.base import (
     PROMPT_VERSION,
     LLMInvalidResponseError,
@@ -91,6 +92,7 @@ class OpenAIProvider:
         self._tokens_in = 0
         self._tokens_out = 0
         self._usage_seen = False
+        self._pack = pack_by_id(None)
         if client is not None:
             self._client = client
         else:
@@ -105,6 +107,10 @@ class OpenAIProvider:
         # Версия промпта зависит от домена профиля (фриланс/заявки) — в audit и health
         # должна попадать фактически использованная, а не константа модуля.
         self.prompt_version = prompt.version
+        # Пакет берётся из профиля: домен определяет и промпт, и контракт ответа.
+        # Без этого пакет поддержки получал бы разбор по фрилансовой схеме.
+        preferences = getattr(profile, "preferences", None) or {}
+        self._pack = pack_by_id(str(preferences.get("pack_id") or preferences.get("domain") or ""))
         started = time.perf_counter()
         self.last_attempts = 0
         self.last_raw_output = None
@@ -145,7 +151,7 @@ class OpenAIProvider:
             try:
                 if not raw.strip():
                     raise LLMInvalidResponseError("Модель вернула пустой ответ")
-                return parse_analysis_result(raw)
+                return parse_analysis_result(raw, pack=self._pack)
             except LLMInvalidResponseError as exc:
                 invalid_used += 1
                 if (

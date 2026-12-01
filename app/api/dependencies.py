@@ -27,6 +27,8 @@ from app.infrastructure.database.repositories import (
     RunRepository,
     UserRepository,
 )
+from app.infrastructure.database.repositories.settings_repository import SettingsRepository
+from app.domain.rules_provider import RulesProvider
 
 
 def get_database(request: Request) -> Database:
@@ -89,6 +91,7 @@ def get_analysis_service(
         settings=settings,
         run_repository=RunRepository(session),
         session=session,
+        rules=RulesProvider(repository=SettingsRepository(session), settings=settings),
     )
 
 
@@ -99,7 +102,12 @@ def get_review_service(session=Depends(get_session)) -> ReviewService:
 
 
 def get_metrics_service(session=Depends(get_session)) -> MetricsService:
-    return MetricsService(OrderRepository(session), AnalysisRepository(session), AuditRepository(session))
+    return MetricsService(
+        OrderRepository(session),
+        AnalysisRepository(session),
+        AuditRepository(session),
+        settings_repository=SettingsRepository(session),
+    )
 
 
 def get_auth_service(

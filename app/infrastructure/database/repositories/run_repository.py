@@ -113,6 +113,23 @@ class RunRepository:
         total, review = self.count_decisions(run_id)
         model.orders_total = total
         model.orders_review = review
+        # Расход прогона — сумма по его же анализам, а не счётчик, который кто-то вёл
+        # по дороге. Прогон, закрытый дважды, получит одно и то же число.
+        usage = self.session.execute(
+            select(
+                func.sum(AnalysisModel.tokens_in),
+                func.sum(AnalysisModel.tokens_out),
+                func.sum(AnalysisModel.cost_rub),
+                func.count(AnalysisModel.cost_rub),
+            ).where(AnalysisModel.run_id == run_id)
+        ).one()
+        tokens_in, tokens_out, cost, priced = usage
+        if tokens_in is not None:
+            model.tokens_in = int(tokens_in)
+        if tokens_out is not None:
+            model.tokens_out = int(tokens_out)
+        if priced:
+            model.cost_rub = round(float(cost or 0.0), 6)
         model.status = status
         model.finished_at = utcnow()
         self.session.flush()

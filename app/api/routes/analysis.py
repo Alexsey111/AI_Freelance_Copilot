@@ -18,7 +18,7 @@ from app.api.schemas.analysis import (
     AnalyzeRequest,
     AnalyzeResponse,
 )
-from app.domain.services.analysis_service import AnalysisService
+from app.domain.services.analysis_service import AnalysisService, BudgetExhausted
 
 router = APIRouter(prefix="/orders", tags=["analysis"])
 
@@ -43,6 +43,14 @@ async def analyze_order(
         outcome = await service.analyze_order(order_id, request_payload.profile_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BudgetExhausted as exc:
+        # 429, а не 500: это ожидаемое ограничение, и агенту нужно знать, что
+        # повторять сегодня бессмысленно, а не «пробовать ещё».
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": "3600"},
+        ) from exc
     return AnalyzeResponse(
         order_id=order_id,
         order_status=outcome.order.status,

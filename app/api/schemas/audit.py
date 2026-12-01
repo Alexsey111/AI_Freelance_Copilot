@@ -82,6 +82,13 @@ class MetricsOut(BaseModel):
     review_share: float | None = None
     apply_share: float | None = None
 
+    # Расход на ИИ: null = «неизвестно» (цены нет), 0 при spent_today_priced>0 = бесплатно.
+    spent_today_rub: float | None = None
+    spent_today_analyses: int = 0
+    spent_today_priced: int = 0
+    daily_budget_rub: float = 0.0
+    budget_exhausted: bool = False
+
     economy: EconomyOut | None = None
 
 
@@ -108,3 +115,14 @@ class HealthOut(BaseModel):
     database: str
     api_version: str
     provider: ProviderOut
+    # --- Этап 2: состояние данных -------------------------------------------------
+    # Схема и бэкапы видны снаружи: без этого «система жива» ничего не говорит о том,
+    # что база не полумигрирована и что копия вообще снималась.
+    schema_version: str | None = None
+    migration_error: str | None = None
+    last_migration_snapshot: str | None = None
+    database_size_bytes: int | None = None
+    disk_free_bytes: int | None = None
+    backup_count: int = 0
+    last_backup_at: str | None = None
+    last_backup_age_hours: float | None = None

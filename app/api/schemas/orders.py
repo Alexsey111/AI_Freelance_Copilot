@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -46,6 +47,13 @@ class OrderCreate(BaseModel):
     deadline_at: datetime | None = Field(
         default=None,
         description="Срок сдачи: по нему заказ попадает в окно набора (неделя)",
+    )
+    attributes: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Дополнительные поля пакета (условия оплаты, комиссия площадки, контакт). "
+            "Допустимые ключи перечислены в packs/<пакет>/pack.json; неизвестный ключ — 422."
+        ),
     )
 
     @field_validator("budget_max")
@@ -93,6 +101,8 @@ class OrderOut(BaseModel):
     deadline_at: datetime | None = None
     # Сколько раз запускали разбор (миграция 0012): 0 — ни разу.
     analysis_attempts: int = 0
+    # Дополнительные поля пакета (миграция 0016): условия оплаты, комиссия, контакт.
+    attributes: dict = Field(default_factory=dict)
     latest_analysis: AnalysisSummaryOut | None = None
 
 

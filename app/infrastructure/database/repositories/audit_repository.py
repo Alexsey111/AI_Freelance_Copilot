@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from datetime import datetime
+
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.domain.models.audit import AuditRun, AuditStatus
@@ -92,6 +94,25 @@ class AuditRepository:
         return int(
             self.session.execute(select(func.count()).select_from(AuditRunModel)).scalar_one()
         )
+
+    def count_older_than(self, cutoff: datetime) -> int:
+        """Сколько записей попадает под удаление: нужно для `--dry-run`."""
+        stmt = select(func.count()).select_from(AuditRunModel).where(
+            AuditRunModel.created_at < cutoff
+        )
+        return int(self.session.execute(stmt).scalar_one())
+
+    def purge_older_than(self, cutoff: datetime) -> int:
+        """Удалить записи старше `cutoff` и вернуть, сколько удалено.
+
+        Журнал действий — доказательство для аудита, поэтому срок хранения задаётся
+        правилом (`audit_ttl_days`), а не «удалим всё старое»: удаление всегда с датой.
+        """
+        count = self.count_older_than(cutoff)
+        if count:
+            self.session.execute(delete(AuditRunModel).where(AuditRunModel.created_at < cutoff))
+            self.session.flush()
+        return count
 
     def count_errors(self) -> int:
         stmt = select(func.count()).select_from(AuditRunModel).where(

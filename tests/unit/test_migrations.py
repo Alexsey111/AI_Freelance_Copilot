@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from migrations.apply import applied_versions, apply, split_statements
+from migrations.apply import applied_versions, apply, migration_files, split_statements
 
 LEGACY_SCHEMA = """
 CREATE TABLE profiles (id INTEGER PRIMARY KEY, name VARCHAR(255) NOT NULL);
@@ -43,6 +43,11 @@ INSERT INTO analyses (order_id, recommendation, needs_review, created_at)
 INSERT INTO audit_runs (action, status, created_at)
     VALUES ('analyze_order', 'success', '2026-11-01 10:00:01');
 """
+
+
+# Версии берём из файлов, а не переписываем руками: иначе каждая новая миграция
+# ломает четыре теста и учит разработчика править тест вместо проверки.
+ALL_VERSIONS = [path.stem for path in migration_files()]
 
 
 def _legacy_db(tmp_path: Path) -> Path:
@@ -83,7 +88,7 @@ def test_migration_adds_runs_and_run_id_without_losing_data(tmp_path):
 
     applied = apply(db)
 
-    assert applied == ["0001_runs_and_audit", "0002_aging", "0003_backfill_queue", "0004_competition", "0005_rate", "0006_portfolio", "0007_usage", "0008_settings", "0009_time_norms", "0010_responses", "0011_platform_choice", "0012_reliability", "0013_auth"]
+    assert applied == ALL_VERSIONS
     assert "runs" in _table_names(db)
     assert "run_id" in _columns(db, "analyses")
     assert "run_id" in _columns(db, "audit_runs")
@@ -104,7 +109,7 @@ def test_second_run_is_idempotent(tmp_path):
         versions = list(conn.execute("SELECT version FROM schema_version"))
     finally:
         conn.close()
-    assert [v for (v,) in versions] == ["0001_runs_and_audit", "0002_aging", "0003_backfill_queue", "0004_competition", "0005_rate", "0006_portfolio", "0007_usage", "0008_settings", "0009_time_norms", "0010_responses", "0011_platform_choice", "0012_reliability", "0013_auth"]
+    assert [v for (v,) in versions] == ALL_VERSIONS
 
 
 def test_migration_survives_schema_created_by_create_all(tmp_path):
@@ -116,7 +121,7 @@ def test_migration_survives_schema_created_by_create_all(tmp_path):
     database.create_all()
     database.dispose()
 
-    assert apply(db) == ["0001_runs_and_audit", "0002_aging", "0003_backfill_queue", "0004_competition", "0005_rate", "0006_portfolio", "0007_usage", "0008_settings", "0009_time_norms", "0010_responses", "0011_platform_choice", "0012_reliability", "0013_auth"]
+    assert apply(db) == ALL_VERSIONS
     assert "run_id" in _columns(db, "analyses")
 
 
@@ -125,7 +130,7 @@ def test_versions_are_readable_and_statements_split_correctly(tmp_path):
     apply(db)
     conn = sqlite3.connect(db)
     try:
-        assert applied_versions(conn) == {"0001_runs_and_audit", "0002_aging", "0003_backfill_queue", "0004_competition", "0005_rate", "0006_portfolio", "0007_usage", "0008_settings", "0009_time_norms", "0010_responses", "0011_platform_choice", "0012_reliability", "0013_auth"}
+        assert applied_versions(conn) == set(ALL_VERSIONS)
     finally:
         conn.close()
 

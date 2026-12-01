@@ -62,6 +62,8 @@ class SettingsRepository:
             model.value = raw
             model.updated_by = changed_by
             model.updated_at = datetime.now(UTC)
+        # Пакет пишется в историю рядом с изменением: значение принадлежит пакету,
+        # а не программе, и через месяц это единственный способ понять, чьё оно.
         self.session.add(
             SettingAuditModel(
                 key=key,
@@ -69,10 +71,20 @@ class SettingsRepository:
                 new_value=raw,
                 changed_at=datetime.now(UTC),
                 changed_by=changed_by,
+                pack_id=raw.strip() if key == "pack_id" else self.current_pack_id(),
             )
         )
         self.session.flush()
         return ResolvedSetting(key, raw, SOURCE_DB)
+
+    def current_pack_id(self) -> str:
+        """Действующий пакет правил: если его не задали, работает заводской."""
+        rule = RULES.get("pack_id")
+        default = str(rule.default) if rule else "freelance"
+        row = self.session.get(SettingModel, "pack_id")
+        if row is not None and (row.value or "").strip():
+            return row.value.strip()
+        return default
 
     def reset(self, key: str, *, changed_by: str = "user") -> ResolvedSetting | None:
         """Вернуть значение по умолчанию: строку из базы удалить, историю сохранить."""

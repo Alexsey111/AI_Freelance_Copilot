@@ -19,6 +19,7 @@ from app.api.schemas.orders import (
     OrderOut,
 )
 from app.domain.models.order import Order, OrderSource, OrderStatus
+from app.domain.field_registry import RegistryError, load_registry, validate_attributes
 from app.domain.platform_choice import UNKNOWN_SOURCE, aliases_for, known_keys
 from app.domain.services.order_service import OrderCreateInput, OrderService
 
@@ -67,6 +68,7 @@ def _to_out(order: Order, latest=None) -> OrderOut:
         accepted_at=order.accepted_at,
         deadline_at=order.deadline_at,
         analysis_attempts=order.analysis_attempts,
+        attributes=dict(order.attributes or {}),
         latest_analysis=_summary(latest),
     )
 
@@ -90,6 +92,16 @@ def create_order(payload: OrderCreate, service: OrderService = Depends(get_order
                 f"Допустимые: {', '.join(sorted(item.value for item in OrderSource))}"
             ),
         )
+    # Дополнительные поля проверяются по реестру пакета: неизвестный ключ — 422 с
+    # перечнем допустимых, а не «тихо сохранили что попало».
+    try:
+        registry = load_registry()
+        attributes = validate_attributes(registry, payload.attributes)
+    except RegistryError as exc:
+        raise HTTPException(status_code=500, detail=f"Реестр полей недоступен: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     created = service.create_order(
         OrderCreateInput(
             title=payload.title,
@@ -107,6 +119,7 @@ def create_order(payload: OrderCreate, service: OrderService = Depends(get_order
             responses=payload.responses,
             estimated_hours=payload.estimated_hours,
             deadline_at=payload.deadline_at,
+            attributes=attributes,
         )
     )
     return OrderCreateResponse(

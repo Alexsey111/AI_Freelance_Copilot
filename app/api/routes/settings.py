@@ -128,6 +128,7 @@ def settings_history(
             "new_value": row.new_value,
             "changed_at": row.changed_at,
             "changed_by": row.changed_by,
+            "pack_id": row.pack_id,
         }
         for row in repository.history(key, limit)
     ]

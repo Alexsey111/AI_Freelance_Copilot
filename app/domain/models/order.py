@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
@@ -52,6 +52,8 @@ class Order:
     status: str = OrderStatus.NEW.value
     needs_review: bool = False
     raw_input: dict | None = None
+    # Дополнительные поля пакета: только те, что перечислены в реестре полей.
+    attributes: dict = field(default_factory=dict)
     created_at: datetime | None = None
     updated_at: datetime | None = None
     # Когда заказ опубликован на площадке и когда он попал в ручную проверку.

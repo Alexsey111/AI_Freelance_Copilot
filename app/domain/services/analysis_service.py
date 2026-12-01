@@ -26,7 +26,10 @@ from app.domain.models.analysis import (
 )
 from app.domain.models.audit import AuditStatus
 from app.domain.models.order import Order, OrderStatus
+from app.domain.pack import PackSpec, pack_by_id
+from app.domain.rules_provider import RulesProvider
 from app.domain.services.audit_service import AuditService, AuditTimer
+from app.domain.usage import Spend, format_cost
 from app.infrastructure.llm.base import (
     PROMPT_VERSION,
     LLMError,
@@ -35,12 +38,21 @@ from app.infrastructure.llm.base import (
     LLMUnavailableError,
     truncate_raw,
 )
-from app.infrastructure.llm.call_log import call_cost, call_prices, log_call
+from app.infrastructure.llm.call_log import call_cost, log_call
 from app.infrastructure.llm.retry import NEEDS_HUMAN, RETRY_LATER, classify
 
 logger = logging.getLogger(__name__)
 
 ACTION_ANALYZE = "analyze_order"
+
+
+class BudgetExhausted(RuntimeError):
+    """Дневной лимит расхода на ИИ исчерпан: в модель не идём.
+
+    Отдельный класс, а не общий `LLMError`: это не сбой провайдера, повторять нечего —
+    до полуночи (UTC) вызовов не будет. Endpoint отдаёт 429, чтобы агент не долбил
+    очередью то, что заведомо откажет.
+    """
 
 
 @dataclass(slots=True)
@@ -67,6 +79,7 @@ class AnalysisService:
         settings: Settings | None = None,
         run_repository=None,
         session=None,
+        rules: RulesProvider | None = None,
     ) -> None:
         self.orders = order_repository
         self.profiles = profile_repository
@@ -74,6 +87,9 @@ class AnalysisService:
         self.audit = audit_service
         self.llm = llm_provider
         self.settings = settings or get_settings()
+        # Один источник решающих чисел: база (окно) -> установка -> пак -> умолчание.
+        # Без него окно настроек меняло подпись, а движок считал по конфигу.
+        self.rules = rules or RulesProvider(settings=self.settings)
         # Необязателен: анализ работает и без прогона, просто расход тогда некуда писать.
         self.runs = run_repository
         # Сессия нужна только для того, чтобы закрывать транзакцию на границах вызова
@@ -124,6 +140,10 @@ class AnalysisService:
             "prompt_version": prompt_version,
         }
 
+        # Дневной лимит проверяется ДО того, как заявка ушла в «analyzing»: отказавший
+        # по лимиту анализ не должен оставлять заявку в промежуточном статусе.
+        self._guard_daily_budget(order_id, audit_input, timer)
+
         # Заказ ушёл в обработку (жизненный цикл ТЗ §28). Статус фиксируется ДО вызова
         # модели: иначе транзакция живёт весь вызов (до 60 с), и любой второй писатель
         # получает `database is locked`; упавший процесс оставляет заявку в «analyzing»,
@@ -140,13 +160,18 @@ class AnalysisService:
 
         # Слой бизнес-правил поверх мнения модели (ТЗ §15).
         decision = self._apply_business_rules(order, profile, llm_result)
+        call = self._log_llm_call("ok", timer)
         analysis = self._persist(
             order=order,
             profile_id=profile.id,
             result=decision.result,
-            raw_output=self._raw_output(),
+            # Сырой ответ модели храним только когда он объясняет ошибку. Успешный
+            # JSON на 20 КБ в каждой строке — это десятки мегабайт на пилоте и ноль
+            # пользы: результат уже разложен по полям.
+            raw_output=self._raw_output() if decision.error else None,
             prompt_version=prompt_version,
             error=decision.error,
+            usage=call,
         )
         order_after = self._update_order_status(order, decision.result)
         self._finish_attempts(order.id)
@@ -154,7 +179,6 @@ class AnalysisService:
         status = (
             AuditStatus.REVIEW.value if decision.result.needs_review else AuditStatus.SUCCESS.value
         )
-        call = self._log_llm_call("ok", timer)
         self.audit.record(
             ACTION_ANALYZE,
             input_payload=audit_input,
@@ -220,23 +244,37 @@ class AnalysisService:
             lexicon[str(skill)] = tuple(str(alias) for alias in aliases if str(alias).strip())
         return lexicon or None
 
-    @staticmethod
-    def _budget_floor(profile) -> float | None:
-        """Минимальный бюджет из профиля исполнителя.
+    def _budget_floor(self, profile) -> float | None:
+        """Минимальный бюджет: профиль исполнителя, иначе правило из окна.
 
-        Принимаются оба написания: `min_budget_rub` (профиль агента) и `min_budget`
-        (профиль по умолчанию в ядре). Нет значения или оно нечисловое — правила нет.
+        Профиль главнее, потому что это требование человека; правило — значение по
+        умолчанию для профиля, который своё требование не задал. До шва здесь жила
+        третья копия порога (50 000 ₽ в коде подборки), и они расходились.
+        Принимаются оба написания: `min_budget_rub` и `min_budget`.
         """
         preferences = getattr(profile, "preferences", None) or {}
         raw = preferences.get("min_budget_rub", preferences.get("min_budget"))
-        if raw is None:
-            return None
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            return None
+        if raw is not None:
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                logger.warning("min_budget в профиле не число: %r", raw)
+        return self.rules.number("min_order_budget_rub")
+
+    def _pack(self, profile) -> PackSpec:
+        """Пакет (домен) текущей заявки: профиль главнее правила «пакет правил».
+
+        Правила ниже — не универсальная логика, а требования конкретного домена:
+        у фриланса решение «взять» невозможно без готового отклика, у поддержки —
+        возможно. Пакет говорит, какие из них к нему относятся.
+        """
+        preferences = getattr(profile, "preferences", None) or {}
+        return pack_by_id(
+            preferences.get("pack_id") or preferences.get("domain") or self.rules.text("pack_id")
+        )
 
     def _apply_business_rules(self, order: Order, profile, llm_result: AnalysisResult) -> _Decision:
+        pack = self._pack(profile)
         applied: list[str] = []
         order_skills = extract_skills(order.full_text, self._skill_lexicon(profile))
         deterministic = match_order_to_profile(order_skills, profile.normalized_skills)
@@ -245,7 +283,7 @@ class AnalysisService:
         # В домене заявок бюджет может не называться — профиль это разрешает.
         preferences = getattr(profile, "preferences", None) or {}
         missing = order.missing_data(
-            self.settings.min_description_chars,
+            self.rules.integer("min_description_chars"),
             require_budget=bool(preferences.get("require_budget", True)),
         )
         if missing:
@@ -293,7 +331,7 @@ class AnalysisService:
         # В домене заявок это правило не работает: 1,2 млн — не ошибка ввода, а крупная
         # сделка, и её обрабатывает отдельное правило (см. ниже).
         domain = preferences.get("domain")
-        cap = self.settings.budget_review_cap_rub
+        cap = self.rules.number("budget_review_cap_rub")
         if domain != "intake" and cap and order_budget_top is not None and order_budget_top > cap:
             applied.append("budget_above_review_cap")
             return self._Decision(
@@ -389,7 +427,8 @@ class AnalysisService:
                 )
 
         # Правило 2 (ТЗ §14.3): соответствие профилю определить не удалось.
-        if not deterministic.is_determined:
+        # Только для пакетов, которые вообще сравнивают заявку с профилем исполнителя.
+        if pack.uses_profile_matching and not deterministic.is_determined:
             applied.append("matching_undetermined")
             return self._Decision(
                 result=AnalysisResult(
@@ -417,9 +456,11 @@ class AnalysisService:
             )
 
         # Правило 4: рекомендация apply требует готового безопасного отклика (ТЗ §14.4).
-        if result.recommendation is Recommendation.APPLY:
+        # Только для пакетов, у которых отклик — часть решения: «поддержка» отвечает
+        # вердиктом, и требовать от неё текст отклика значит валить все её заявки в проверку.
+        if result.recommendation is Recommendation.APPLY and pack.requires_draft:
             draft = (result.draft_reply or "").strip()
-            if len(draft) < self.settings.min_draft_reply_chars:
+            if len(draft) < self.rules.integer("min_draft_reply_chars"):
                 applied.append("draft_reply_missing_or_too_short")
                 return self._Decision(
                     result=AnalysisResult(
@@ -442,14 +483,22 @@ class AnalysisService:
         # Правило 5: уверенность ниже порога доверия.
         # Исключение: если независимый расчёт по профилю тоже ниже порога и модель
         # рекомендует пропустить --- это уверенный отказ ("не наш заказ"), а не сомнение.
+        if not pack.uses_profile_matching:
+            # Скоринга против профиля в этом пакете нет: правила о пороге и расхождении
+            # оценок сравнивали бы число модели с нулём и уводили всё в проверку.
+            return self._Decision(
+                result=result, applied_rules=applied, deterministic_score=deterministic.score
+            )
+
+        threshold = self.rules.number("match_score_review_threshold")
         confidently_irrelevant = (
             deterministic.score is not None
-            and deterministic.score < self.settings.match_score_review_threshold
+            and deterministic.score < threshold
             and result.recommendation is Recommendation.SKIP
         )
         if (
             result.match_score is not None
-            and result.match_score < self.settings.match_score_review_threshold
+            and result.match_score < threshold
             and not confidently_irrelevant
         ):
             applied.append("score_below_review_threshold")
@@ -464,7 +513,7 @@ class AnalysisService:
                     needs_review=True,
                     review_reason=(
                         "Низкая уверенность модели (score "
-                        f"{result.match_score:.2f} < {self.settings.match_score_review_threshold:.2f})"
+                        f"{result.match_score:.2f} < {threshold:.2f})"
                     ),
                 ),
                 applied_rules=applied,
@@ -474,7 +523,7 @@ class AnalysisService:
         # Правило 6: расхождение мнения модели и детерминированного расчёта.
         if result.match_score is not None:
             delta = abs(result.match_score - deterministic.score)
-            if delta > self.settings.llm_score_crosscheck_delta:
+            if delta > self.rules.number("llm_score_crosscheck_delta"):
                 applied.append("score_mismatch_with_deterministic_matching")
                 return self._Decision(
                     result=AnalysisResult(
@@ -551,6 +600,7 @@ class AnalysisService:
             raw_output=self._raw_output(),
             prompt_version=prompt_version,
             error=str(exc),
+            usage=call,
         )
         order_after = self.orders.update_status(order.id, order_status, needs_review=True) or order
         self.audit.record(
@@ -589,6 +639,40 @@ class AnalysisService:
     # ------------------------------------------------------------------ #
     # Внутреннее
     # ------------------------------------------------------------------ #
+    def daily_budget_rub(self) -> float:
+        """Дневной лимит расхода; 0 — без лимита."""
+        return self.rules.number("llm_daily_budget_rub") or 0.0
+
+    def spend_today(self) -> Spend:
+        return self.analyses.spend_today()
+
+    def _guard_daily_budget(self, order_id: int, audit_input: dict, timer) -> None:
+        """Не пускать в модель, если дневной лимит уже израсходован.
+
+        Проверка стоит на каждом анализе, а не раз в начале пачки: пачка на 50 заявок
+        проскочила бы один раз проверенную границу и уехала вдвое дороже.
+        """
+        limit = self.daily_budget_rub()
+        if limit <= 0:
+            return
+        spend = self.analyses.spend_today()
+        if not spend.exhausted(limit):
+            return
+        message = (
+            f"Дневной лимит расхода на ИИ исчерпан: {format_cost(spend.rub)} "
+            f"из {format_cost(limit)} за сутки"
+        )
+        self.audit.record(
+            ACTION_ANALYZE,
+            input_payload=audit_input,
+            status=AuditStatus.ERROR.value,
+            error=message,
+            duration_ms=timer.duration_ms,
+            order_id=order_id,
+        )
+        self._commit()
+        raise BudgetExhausted(message)
+
     def _log_llm_call(self, status: str, timer) -> dict:
         """Одна строка журнала на вызов: request_id, model, duration_ms, status, cost_rub.
 
@@ -596,12 +680,18 @@ class AnalysisService:
         считается отдельным скриптом снаружи, и в базе этого числа нет.
         """
         usage = getattr(self.llm, "last_usage", None) or {}
-        price_in, price_out = call_prices(self.settings)
+        price_in = self.rules.number("llm_price_in_rub_per_1m")
+        price_out = self.rules.number("llm_price_out_rub_per_1m")
         return log_call(
             model=getattr(self.llm, "model", None),
             duration_ms=timer.duration_ms,
             status=status,
-            cost=call_cost(usage, self.settings),
+            cost=call_cost(
+                usage,
+                self.settings,
+                price_in=price_in,
+                price_out=price_out,
+            ),
             tokens_in=usage.get("tokens_in"),
             tokens_out=usage.get("tokens_out"),
             attempts=getattr(self.llm, "last_attempts", None),
@@ -624,7 +714,9 @@ class AnalysisService:
         raw_output: str | None,
         prompt_version: str,
         error: str | None = None,
+        usage: dict | None = None,
     ) -> Analysis:
+        usage = usage or {}
         return self.analyses.add(
             Analysis(
                 order_id=order.id,
@@ -642,6 +734,10 @@ class AnalysisService:
                 model=getattr(self.llm, "model", None),
                 prompt_version=prompt_version,
                 error=error,
+                tokens_in=usage.get("tokens_in"),
+                tokens_out=usage.get("tokens_out"),
+                cost_rub=usage.get("cost_rub"),
+                payload=result.payload or None,
             )
         )
 

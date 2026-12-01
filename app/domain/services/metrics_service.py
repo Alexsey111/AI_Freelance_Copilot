@@ -52,6 +52,14 @@ class Metrics:
     avg_analyze_duration_ms: float | None = None
     max_analyze_duration_ms: int | None = None
 
+    # --- расход на ИИ (этап 2) ---
+    # null = «неизвестно»: у анализов нет цены (прайс не задан или записи до миграции 0014).
+    spent_today_rub: float | None = None
+    spent_today_analyses: int = 0
+    spent_today_priced: int = 0
+    daily_budget_rub: float = 0.0
+    budget_exhausted: bool = False
+
     # --- производные (None = "нет данных") ---
     @property
     def json_valid_rate(self) -> float | None:
@@ -134,13 +142,53 @@ class Metrics:
         }
 
 
+def _spend_fields(analysis_repository, budget_rub: float) -> dict:
+    """Поля расхода для снимка метрик.
+
+    Отдельная функция, потому что у репозитория анализа может не быть метода
+    `spend_today` (старые тестовые двойники) — тогда расход честно «неизвестен»,
+    а не ноль.
+    """
+    spend = None
+    if hasattr(analysis_repository, "spend_today"):
+        try:
+            spend = analysis_repository.spend_today()
+        except Exception:  # noqa: BLE001 - метрика не повод ронять страницу
+            spend = None
+    if spend is None:
+        return {"spent_today_rub": None, "daily_budget_rub": budget_rub}
+    return {
+        "spent_today_rub": spend.rub,
+        "spent_today_analyses": spend.analyses,
+        "spent_today_priced": spend.priced,
+        "daily_budget_rub": budget_rub,
+        "budget_exhausted": spend.exhausted(budget_rub),
+    }
+
+
 class MetricsService:
     """Сбор метрик из репозиториев. Единственное место, где считаются KPI."""
 
-    def __init__(self, order_repository, analysis_repository, audit_repository) -> None:
+    def __init__(
+        self, order_repository, analysis_repository, audit_repository, settings_repository=None
+    ) -> None:
         self.orders = order_repository
         self.analyses = analysis_repository
         self.audit = audit_repository
+        # Необязателен: без него лимит показывается нулевым («не задан»), а расход — как есть.
+        self.settings = settings_repository
+
+    def _daily_budget_rub(self) -> float:
+        if self.settings is None:
+            return 0.0
+        from app.domain.rules import RULES
+
+        rule = RULES["llm_daily_budget_rub"]
+        try:
+            resolved = self.settings.resolve({}).get(rule.key)
+            return float(rule.coerce(resolved.raw)) if resolved and resolved.raw else float(rule.default)  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001 - метрика не должна падать из-за настройки
+            return 0.0
 
     def collect(self) -> Metrics:
         return Metrics(
@@ -161,4 +209,5 @@ class MetricsService:
             audit_errors=self.audit.count_errors(),
             avg_analyze_duration_ms=self.audit.avg_duration_ms("analyze_order"),
             max_analyze_duration_ms=self.audit.max_duration_ms("analyze_order"),
+            **_spend_fields(self.analyses, self._daily_budget_rub()),
         )

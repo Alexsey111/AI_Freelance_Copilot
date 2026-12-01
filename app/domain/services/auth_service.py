@@ -15,6 +15,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from app.config import DATA_DIR, Settings, get_settings
 from app.domain.actor import ROLE_LEVELS, Principal, role_at_least
@@ -119,22 +120,44 @@ class AuthService:
         logger.warning(
             "создан первый администратор %r%s",
             username,
-            f", пароль в {FIRST_ADMIN_FILE}" if generated else " (пароль из настроек)",
+            f", пароль в {self._password_file()}" if generated else " (пароль из настроек)",
         )
         return generated
 
-    @staticmethod
-    def _save_generated_password(username: str, password: str) -> None:
+    def _password_file(self) -> Path:
+        """Файл пароля рядом с той базой, где заведён администратор.
+
+        Раньше путь был жёстко `data/first-admin-password.txt`. Это значило, что запуск
+        приложения на тестовой или временной базе затирал пароль живого администратора:
+        файл перестаёт совпадать с базой, и владелец остаётся без входа.
+        """
+        url = str(getattr(self.settings, "database_url", "") or "")
+        marker = "sqlite:///"
+        if marker in url:
+            db_path = Path(url.split(marker, 1)[1])
+            if db_path.name and db_path.name != ":memory:":
+                return db_path.parent / f"{db_path.stem}.first-admin-password.txt"
+        return FIRST_ADMIN_FILE
+
+    def _save_generated_password(self, username: str, password: str) -> None:
+        target = self._password_file()
         try:
-            FIRST_ADMIN_FILE.parent.mkdir(parents=True, exist_ok=True)
-            FIRST_ADMIN_FILE.write_text(
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Существующий файл не перезаписываем: в нём может лежать пароль другой базы.
+            if target.exists() and target.stat().st_size > 0:
+                logger.warning(
+                    "файл первого пароля уже есть (%s) — новый не записан, пароль в логе",
+                    target,
+                )
+                return
+            target.write_text(
                 f"Пользователь: {username}\nПароль: {password}\n"
                 "Смените пароль после входа и удалите этот файл.\n",
                 encoding="utf-8",
             )
-            os.chmod(FIRST_ADMIN_FILE, 0o600)
+            os.chmod(target, 0o600)
         except OSError:  # не смогли записать — пароль останется только в логе сервера
-            logger.warning("не удалось записать файл первого пароля: %s", FIRST_ADMIN_FILE)
+            logger.warning("не удалось записать файл первого пароля: %s", target)
 
     # --- вход ---
     def login(self, username: str, password: str) -> IssuedToken:

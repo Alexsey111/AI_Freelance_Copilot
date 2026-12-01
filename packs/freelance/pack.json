@@ -1,0 +1,39 @@
+{
+  "id": "freelance",
+  "label": "Фриланс-заказы",
+  "version": 1,
+  "notes": "Реестр полей заявки: каждое поле названо один раз, здесь же сказано, где оно живёт — в колонке orders или в orders.attributes. Паритет «поле ↔ колонка» проверяется тестом, а не памятью разработчика.",
+  "fields": [
+    {"name": "title", "label": "Название", "type": "text", "required": true, "column": "title"},
+    {"name": "description", "label": "Описание", "type": "text", "column": "description"},
+    {"name": "budget_min", "label": "Бюджет от", "type": "money", "column": "budget_min"},
+    {"name": "budget_max", "label": "Бюджет до", "type": "money", "column": "budget_max"},
+    {"name": "currency", "label": "Валюта", "type": "text", "column": "currency"},
+    {"name": "url", "label": "Ссылка", "type": "url", "column": "url"},
+    {"name": "client_name", "label": "Заказчик", "type": "text", "column": "client_name"},
+    {"name": "source", "label": "Источник", "type": "text", "column": "source"},
+    {"name": "external_id", "label": "Номер на площадке", "type": "text", "column": "external_id"},
+    {"name": "published_at", "label": "Опубликован", "type": "datetime", "column": "published_at"},
+    {"name": "views", "label": "Просмотров", "type": "int", "column": "views"},
+    {"name": "responses", "label": "Откликов", "type": "int", "column": "responses"},
+    {"name": "estimated_hours", "label": "Часов на работу", "type": "number", "column": "estimated_hours"},
+    {"name": "deadline_at", "label": "Срок сдачи", "type": "datetime", "column": "deadline_at"},
+    {"name": "accepted_at", "label": "Принят", "type": "datetime", "column": "accepted_at"},
+    {"name": "payment_terms", "label": "Условия оплаты", "type": "text"},
+    {"name": "contact", "label": "Контакт для отклика", "type": "text"},
+    {"name": "platform_fee_rub", "label": "Комиссия площадки, ₽", "type": "money"}
+  ],
+  "rules": [
+    "min_order_budget_rub",
+    "min_description_chars",
+    "budget_review_cap_rub",
+    "min_draft_reply_chars",
+    "match_score_review_threshold",
+    "llm_score_crosscheck_delta",
+    "aging_fresh_hours",
+    "aging_stale_hours",
+    "aging_dead_hours",
+    "competition_max_responses",
+    "competition_hard_responses"
+  ]
+}

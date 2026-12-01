@@ -39,6 +39,7 @@ class OrderCreateInput:
     estimated_hours: float | None = None
     accepted_at: datetime | None = None
     deadline_at: datetime | None = None
+    attributes: dict | None = None
 
 
 @dataclass(slots=True)
@@ -87,6 +88,8 @@ class OrderService:
         order = normalize_external_order(
             external, min_description_chars=self.settings.min_description_chars
         )
+        # Дополнительные поля пакета: уже проверены по реестру на входе API.
+        order.attributes = dict(payload.attributes or {})
 
         # Дедупликация по (source, external_id) --- задел под будущий автосбор (ТЗ §20).
         if order.external_id:

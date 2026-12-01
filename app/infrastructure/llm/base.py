@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from app.config import PROMPTS_DIR
 from app.domain.intake import intake_facts
-from app.domain.models.analysis import AnalysisResult
+from app.domain.models.analysis import AnalysisResult, DecisionEnvelope
 from app.domain.models.order import Order
 from app.domain.models.profile import Profile
 from app.domain.privacy import mask_order_payload
@@ -199,9 +199,30 @@ def extract_json_object(raw: str) -> dict:
     return payload
 
 
-def parse_analysis_result(raw: str) -> AnalysisResult:
-    """Превратить сырой ответ модели в строгий AnalysisResult (ТЗ §12)."""
+def parse_analysis_result(raw: str, pack=None, domain: str | None = None) -> AnalysisResult:
+    """Превратить сырой ответ модели в строгий AnalysisResult (ТЗ §12).
+
+    Поддерживаются обе формы:
+      * конверт пакета — `{"decision", "reason", "needs_review", "payload"}`: так работает
+        любой домен, поля домена лежат в `payload` и проверяются пакетом;
+      * прежняя плоская схема — `{"match_score", "recommendation", ...}`: старые промпты и
+        сохранённые ответы продолжают разбираться, иначе обновление ломает живые прогоны.
+    """
     payload = extract_json_object(raw)
+    if "decision" in payload and "payload" in payload:
+        from app.domain.pack import DEFAULT_PACK, pack_by_id
+
+        spec = pack or pack_by_id(domain or DEFAULT_PACK.id)
+        try:
+            envelope = DecisionEnvelope.model_validate(payload)
+        except ValidationError as exc:
+            raise LLMInvalidResponseError(
+                f"Конверт ответа модели не соответствует схеме: {exc.error_count()} ошибок"
+            ) from exc
+        try:
+            return AnalysisResult.from_envelope(envelope, spec)
+        except ValueError as exc:
+            raise LLMInvalidResponseError(str(exc)) from exc
     try:
         return AnalysisResult.model_validate(payload)
     except ValidationError as exc:

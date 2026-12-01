@@ -10,7 +10,30 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 MILLION = 1_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class Spend:
+    """Расход за период: сумма, число записей и сколько из них с ценой.
+
+    `rub = None` — ни у одной записи цены нет, то есть «неизвестно».
+    `rub = 0.0` при `priced > 0` — вызовы были и они бесплатные (локальная модель).
+    Разница важна: по первому числу нельзя сказать «лимит не израсходован».
+    """
+
+    rub: float | None = None
+    analyses: int = 0
+    priced: int = 0
+
+    def exhausted(self, limit_rub: float | None) -> bool:
+        """Лимит исчерпан? Неизвестный расход лимит не блокирует — иначе система
+        встанет на пустом прайсе, а виноват будет «лимит»."""
+        if not limit_rub or limit_rub <= 0:
+            return False
+        return self.rub is not None and self.rub >= limit_rub
 
 
 def cost_rub(

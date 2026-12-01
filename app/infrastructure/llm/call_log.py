@@ -40,15 +40,27 @@ def current_request_id() -> str:
     return f"run-{run_id}" if run_id is not None else new_request_id()
 
 
-def call_cost(usage: Mapping | None, settings) -> float | None:
-    """Стоимость вызова по usage и прайсу настроек; ничего не задано — None."""
+def call_cost(
+    usage: Mapping | None,
+    settings=None,
+    *,
+    price_in: float | None = None,
+    price_out: float | None = None,
+) -> float | None:
+    """Стоимость вызова по usage и прайсу; ничего не задано — None.
+
+    Цены можно передать явно: тогда работает не конфиг, а источник правил (окно настроек).
+    """
     if not usage:
         return None
+    if price_in is None and price_out is None and settings is not None:
+        price_in = getattr(settings, "llm_price_in_rub_per_1m", None)
+        price_out = getattr(settings, "llm_price_out_rub_per_1m", None)
     return cost_rub(
         usage.get("tokens_in"),
         usage.get("tokens_out"),
-        price_in_rub_per_1m=getattr(settings, "llm_price_in_rub_per_1m", None),
-        price_out_rub_per_1m=getattr(settings, "llm_price_out_rub_per_1m", None),
+        price_in_rub_per_1m=price_in,
+        price_out_rub_per_1m=price_out,
     )
 
 

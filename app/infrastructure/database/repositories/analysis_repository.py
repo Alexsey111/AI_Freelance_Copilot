@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.models.analysis import Analysis, Recommendation, ReviewStatus
 from app.domain.run_context import current_run_id
+from app.domain.usage import Spend
 from app.infrastructure.database.models import AnalysisModel
 
 
@@ -32,6 +33,10 @@ def _to_domain(model: AnalysisModel) -> Analysis:
         model=model.model,
         prompt_version=model.prompt_version,
         error=model.error,
+        tokens_in=model.tokens_in,
+        tokens_out=model.tokens_out,
+        cost_rub=model.cost_rub,
+        payload=model.payload,
         created_at=model.created_at,
     )
 
@@ -59,6 +64,10 @@ class AnalysisRepository:
             model=analysis.model,
             prompt_version=analysis.prompt_version,
             error=analysis.error,
+            tokens_in=analysis.tokens_in,
+            tokens_out=analysis.tokens_out,
+            cost_rub=analysis.cost_rub,
+            payload=analysis.payload,
             # Прогон берётся из контекста: бизнес-логика о нём не знает, а запись
             # без прогона (скрипт, тест) остаётся с NULL.
             run_id=current_run_id(),
@@ -71,6 +80,47 @@ class AnalysisRepository:
     def get(self, analysis_id: int) -> Analysis | None:
         model = self.session.get(AnalysisModel, analysis_id)
         return _to_domain(model) if model else None
+
+    def spend_since(self, since: datetime) -> Spend:
+        """Расход с момента `since`: сумма цен, число анализов, сколько из них с ценой.
+
+        Считаем по `cost_rub`, а не по журналу вызова: журнал пишется в лог и уходит
+        вместе с ротацией, а «сколько ушло за день» должно переживать рестарт.
+        """
+        row = self.session.execute(
+            select(
+                func.sum(AnalysisModel.cost_rub),
+                func.count(AnalysisModel.id),
+                func.count(AnalysisModel.cost_rub),
+            ).where(AnalysisModel.created_at >= since)
+        ).one()
+        total, analyses, priced = row
+        return Spend(
+            rub=float(total) if total is not None else None,
+            analyses=int(analyses or 0),
+            priced=int(priced or 0),
+        )
+
+    def spend_today(self, now: datetime | None = None) -> Spend:
+        """Расход с начала суток UTC. UTC, потому что `created_at` пишется в UTC."""
+        moment = now or datetime.now(UTC)
+        return self.spend_since(moment.replace(hour=0, minute=0, second=0, microsecond=0))
+
+    def spend_for_run(self, run_id: int) -> Spend:
+        """Расход прогона — по фактическим записям, а не по тому, что кто-то прибавил."""
+        row = self.session.execute(
+            select(
+                func.sum(AnalysisModel.cost_rub),
+                func.count(AnalysisModel.id),
+                func.count(AnalysisModel.cost_rub),
+            ).where(AnalysisModel.run_id == run_id)
+        ).one()
+        total, analyses, priced = row
+        return Spend(
+            rub=float(total) if total is not None else None,
+            analyses=int(analyses or 0),
+            priced=int(priced or 0),
+        )
 
     def latest_for_order(self, order_id: int) -> Analysis | None:
         stmt = (
