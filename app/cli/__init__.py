@@ -327,6 +327,83 @@ def cmd_audit_purge(args) -> int:
         session.close()
 
 
+def cmd_check_sample(args) -> int:
+    """Проверка на письмах заказчика: карточки решений по его же обращениям (этап продажи).
+
+    Этим закрывается обещание «пришлите 15-20 писем — покажем, как система их разберёт».
+    Путь тот же, что у демо и боевого контура: `run_requests` -> `AnalysisService`.
+    """
+    import asyncio
+    from pathlib import Path
+
+    from app.domain.pack import pack_by_id
+    from app.domain.rules_provider import RulesProvider
+    from app.domain.sample_check import SampleCheckError, load_letters, render_check, run_check
+    from app.domain.services.analysis_service import AnalysisService
+    from app.domain.services.audit_service import AuditService
+    from app.infrastructure.database.database import Database
+    from app.infrastructure.database.migrate import apply_migrations
+    from app.infrastructure.database.repositories import (
+        AnalysisRepository,
+        AuditRepository,
+        OrderRepository,
+        ProfileRepository,
+        RunRepository,
+        SettingsRepository,
+    )
+    from app.infrastructure.llm.factory import build_llm_provider
+    from app.infrastructure.llm.mock_adapter import MockProvider
+
+    settings = get_settings()
+    db_path = args.db or "data/sample-check.db"
+    url = f"sqlite:///{Path(db_path).as_posix()}"
+    try:
+        letters = load_letters(Path(args.input))
+    except SampleCheckError as exc:
+        print(f"нечего проверять: {exc}")
+        return 2
+
+    database = Database(url)
+    database.create_all()
+    apply_migrations(url)
+    try:
+        with database.session() as session:
+            orders = OrderRepository(session)
+            profiles = ProfileRepository(session)
+            profile = profiles.ensure_default()
+            rules = RulesProvider(
+                repository=SettingsRepository(session),
+                settings=settings,
+                pack=pack_by_id(args.pack).defaults,
+            )
+            service = AnalysisService(
+                order_repository=orders,
+                profile_repository=profiles,
+                analysis_repository=AnalysisRepository(session),
+                audit_service=AuditService(AuditRepository(session)),
+                llm_provider=MockProvider() if args.mock else build_llm_provider(settings),
+                settings=settings,
+                run_repository=RunRepository(session),
+                rules=rules,
+            )
+            if (profile.preferences or {}).get("pack_id") != args.pack:
+                profiles.update_profile(
+                    profile.id,
+                    {"preferences": {**(profile.preferences or {}), "pack_id": args.pack}},
+                )
+            checked = asyncio.run(run_check(service, orders, letters, pack_id=args.pack))
+            session.commit()
+    finally:
+        database.dispose()
+
+    report = render_check(checked, pack_id=args.pack)
+    print(report)
+    if args.out:
+        Path(args.out).write_text(report, encoding="utf-8")
+        print(f"\nотчёт: {args.out}")
+    return 0
+
+
 def cmd_alerts(args) -> int:
     """Проверить состояние установки и отправить алерты (этап 6).
 
@@ -800,6 +877,14 @@ def build_parser() -> argparse.ArgumentParser:
     mail.add_argument("--analyze", action="store_true", help="сразу разобрать новые заявки")
     mail.add_argument("--mock", action="store_true", help="mock-модель (проверка канала без трат)")
     mail.set_defaults(func=cmd_email_poll)
+
+    check = sub.add_parser("check-sample", help="проверить на письмах заказчика (папка .eml или .json)")
+    check.add_argument("--input", required=True, help="каталог с .eml | файл .json | файл .jsonl")
+    check.add_argument("--db", default=None, help="база для прогона; по умолчанию data/sample-check.db")
+    check.add_argument("--pack", default="incoming-requests", help="пакет правил")
+    check.add_argument("--out", default=None, help="куда записать отчёт (.md или .txt)")
+    check.add_argument("--mock", action="store_true", help="mock-модель: проверить контур без трат")
+    check.set_defaults(func=cmd_check_sample)
 
     alerts = sub.add_parser("alerts", help="проверить состояние установки и отправить алерты")
     alerts.add_argument("--db", default=None, help="файл базы; по умолчанию data/live.db")

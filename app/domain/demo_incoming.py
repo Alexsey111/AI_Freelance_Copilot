@@ -41,24 +41,35 @@ def load_demo_requests(path: Path | None = None) -> list[dict]:
 
 
 async def run_demo(service, orders, *, path: Path | None = None) -> list[DemoResult]:
-    """Прогнать демо-набор через сервис анализа с уже настроенным пакетом.
+    """Прогнать демо-набор через сервис анализа с уже настроенным пакетом."""
+    return await run_requests(service, orders, load_demo_requests(path), pack_id=DEMO_PACK)
 
-    `orders` — репозиторий заявок (нужен для создания), `service` — `AnalysisService`.
-    Пакет включается через профиль: `preferences.pack_id = incoming-requests`.
+
+async def run_requests(
+    service, orders, requests: list[dict], *, pack_id: str = DEMO_PACK
+) -> list[DemoResult]:
+    """Прогнать СПИСОК обращений через сервис анализа.
+
+    Вынесено из `run_demo`, потому что тем же путём идёт проверка писем заказчика
+    (`app/domain/sample_check.py`): демо и проверка обязаны считать одинаково, иначе
+    обещание «на ваших письмах будет так же» перестаёт быть правдой.
+
+    `orders` — репозиторий заявок, `service` — `AnalysisService`.
+    Пакет включается через профиль: `preferences.pack_id`.
     """
     profile = service.profiles.get_active()
     if profile is None:
         raise RuntimeError("нет активного профиля: демо некуда приложить")
-    if (profile.preferences or {}).get("pack_id") != DEMO_PACK:
-        preferences = {**(profile.preferences or {}), "pack_id": DEMO_PACK}
+    if (profile.preferences or {}).get("pack_id") != pack_id:
+        preferences = {**(profile.preferences or {}), "pack_id": pack_id}
         updated = service.profiles.update_profile(profile.id, {"preferences": preferences})
         profile = updated or profile
         profile.preferences = preferences
         service.rules.invalidate()
 
-    pack = pack_by_id(DEMO_PACK)
+    pack = pack_by_id(pack_id)
     results: list[DemoResult] = []
-    for item in load_demo_requests(path):
+    for item in requests:
         order = Order(
             title=item["title"],
             description=item.get("description", ""),
@@ -68,10 +79,10 @@ async def run_demo(service, orders, *, path: Path | None = None) -> list[DemoRes
             budget_min=item.get("amount"),
             currency="RUB",
             attributes={
-                "client": item.get("client"),
-                "channel": item.get("channel"),
-                "request_type": item.get("request_type"),
-                "urgency": item.get("urgency"),
+                "client": item.get("client") or "",
+                "channel": item.get("channel") or "email",
+                "request_type": item.get("request_type") or "письмо",
+                "urgency": item.get("urgency") or "обычная",
             },
         )
         created = orders.add(order)

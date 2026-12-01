@@ -420,6 +420,9 @@ curl -X POST "http://127.0.0.1:8000/api/v1/runs/1/finish?status=done"
 
 # демо на 20 обращениях (офлайн, mock)
 ./.venv/Scripts/python.exe -m app.cli demo-incoming --db data/demo-incoming.db
+
+# проверка на письмах заказчика: папка .eml или .jsonl -> таблица решений с причинами
+./.venv/Scripts/python.exe -m app.cli check-sample --input letters/ --out data/sample-check.md
 ```
 
 Отчёты и алерты:
