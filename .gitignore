@@ -49,3 +49,9 @@ desktop/api-key.txt
 # WAL-файлы живой базы: появляются при работе, не артефакт кода
 data/*.db-wal
 data/*.db-shm
+
+# Копии живой базы и рабочие артефакты: не публикуются.
+data/backups/
+data/company-profile.json
+data/demo-incoming-report.txt
+data/*first-admin-password.txt

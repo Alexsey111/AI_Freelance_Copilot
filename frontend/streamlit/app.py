@@ -105,7 +105,6 @@ nav_pages = [
     st.Page(PAGES_DIR / "review.py", title="Требуют проверки", icon=":material/warning:"),
     st.Page(PAGES_DIR / "audit.py", title="Аудит и ошибки", icon=":material/history:"),
     st.Page(PAGES_DIR / "metrics.py", title="Метрики и экономика", icon=":material/insights:"),
-    st.Page(PAGES_DIR / "reports.py", title="Отчёты", icon=":material/table_view:"),
 ]
 # Пользователь не должен рушить объявление навигации: без ответа API это просто «не админ».
 _role = None

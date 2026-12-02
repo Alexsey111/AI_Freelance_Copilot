@@ -15,7 +15,6 @@ import json
 import logging
 from dataclasses import dataclass
 
-from app.domain.intake import intake_facts
 from app.domain.llm_contract import (
     NEEDS_HUMAN,
     PROMPT_VERSION,
@@ -39,7 +38,6 @@ from app.domain.models.analysis import (
 from app.domain.models.audit import AuditStatus
 from app.domain.models.order import Order, OrderStatus
 from app.domain.pack import PackSpec, pack_by_id
-from app.domain.pack_rules import pack_gate
 from app.domain.ports import SettingsLike, default_settings
 from app.domain.rules_provider import RulesProvider
 from app.domain.services.audit_service import AuditService, AuditTimer
@@ -155,45 +153,19 @@ class AnalysisService:
         attempts = self.orders.mark_analysis_started(order_id)
         self._commit()
 
-        # Пакетные проверки до вызова модели: обращение, которое всё равно уйдёт человеку
-        # (стоп-слово, нет суммы, нет обязательных полей, повтор), не должно стоить денег.
-        pack = self._pack(profile)
-        gate = None
-        if not pack.uses_profile_matching:
-            gate = pack_gate(
-                order,
-                pack,
-                self.rules,
-                duplicate_of=self._duplicate_of(order, pack),
+        # Вызов модели — единственный платный шаг разбора. Пакетных проверок «до модели»
+        # в этом домене нет: все правила применяются к ответу ниже, и лишний вызов стоит
+        # денег, но не теряет заявку.
+        try:
+            llm_result = await self.llm.analyze_order(order, profile)
+        except LLMError as exc:
+            return self._handle_llm_error(
+                order, profile, exc, timer, audit_input, prompt_version, attempts
             )
 
-        if gate is not None:
-            decision = self._Decision(
-                result=AnalysisResult(
-                    match_score=None,
-                    recommendation=gate.recommendation,
-                    reason=gate.reason,
-                    matched_skills=[],
-                    missing_skills=[],
-                    draft_reply=None,
-                    needs_review=gate.recommendation is Recommendation.REVIEW,
-                    review_reason=gate.reason if gate.recommendation is Recommendation.REVIEW else None,
-                ),
-                applied_rules=[gate.rule],
-                deterministic_score=None,
-            )
-            call = self._empty_call()
-        else:
-            try:
-                llm_result = await self.llm.analyze_order(order, profile)
-            except LLMError as exc:
-                return self._handle_llm_error(
-                    order, profile, exc, timer, audit_input, prompt_version, attempts
-                )
-
-            # Слой бизнес-правил поверх мнения модели (ТЗ §15).
-            decision = self._apply_business_rules(order, profile, llm_result)
-            call = self._log_llm_call("ok", timer)
+        # Слой бизнес-правил поверх мнения модели (ТЗ §15).
+        decision = self._apply_business_rules(order, profile, llm_result)
+        call = self._log_llm_call("ok", timer)
         analysis = self._persist(
             order=order,
             profile_id=profile.id,
@@ -361,11 +333,8 @@ class AnalysisService:
         # Правило 1.3: бюджет выше разумного предела — вероятная ошибка ввода (например,
         # диапазон «от 15 000 до 20 000» склеился в 1 500 020 000 ₽ на стороне площадки).
         # Такой заказ нельзя молча ни откликать, ни отбрасывать: решает человек.
-        # В домене заявок это правило не работает: 1,2 млн — не ошибка ввода, а крупная
-        # сделка, и её обрабатывает отдельное правило (см. ниже).
-        domain = preferences.get("domain")
         cap = self.rules.number("budget_review_cap_rub")
-        if domain != "intake" and cap and order_budget_top is not None and order_budget_top > cap:
+        if cap and order_budget_top is not None and order_budget_top > cap:
             applied.append("budget_above_review_cap")
             return self._Decision(
                 result=AnalysisResult(
@@ -387,77 +356,6 @@ class AnalysisService:
                 applied_rules=applied,
                 deterministic_score=deterministic.score,
             )
-
-        # Правило 1.4 (домен заявок): факты, которые система считает сама.
-        # Регион, отсрочка и крупная сумма — не «мнение модели», а проверяемые условия:
-        # на живом прогоне модель назвала отсрочку 21 день «больше 30» и ушла в проверку
-        # по ложной причине. Теперь числа считаются здесь и попадают в промпт как факты.
-        if domain == "intake":
-            facts = intake_facts(order, profile)
-            if facts["region_status"] == "outside":
-                applied.append("region_out_of_service_area")
-                return self._Decision(
-                    result=AnalysisResult(
-                        match_score=None,
-                        recommendation=Recommendation.REVIEW,
-                        reason=(
-                            "Регион вне зоны обслуживания"
-                            + (f": {facts['region_found']}" if facts["region_found"] else "")
-                        ),
-                        matched_skills=llm_result.matched_skills,
-                        missing_skills=llm_result.missing_skills,
-                        draft_reply=None,
-                        needs_review=True,
-                        review_reason=(
-                            "Заявка из региона вне зоны обслуживания"
-                            + (f" ({facts['region_found']})" if facts["region_found"] else "")
-                            + " — решает человек: доставка и документы"
-                        ),
-                    ),
-                    applied_rules=applied,
-                    deterministic_score=deterministic.score,
-                )
-            limit = facts["deferment_limit_days"]
-            days = facts["deferment_days"]
-            if limit is not None and days is not None and days > limit:
-                applied.append("deferment_over_limit")
-                return self._Decision(
-                    result=AnalysisResult(
-                        match_score=None,
-                        recommendation=Recommendation.REVIEW,
-                        reason=f"Отсрочка {days} дн. больше лимита {limit} дн.",
-                        matched_skills=llm_result.matched_skills,
-                        missing_skills=llm_result.missing_skills,
-                        draft_reply=None,
-                        needs_review=True,
-                        review_reason=(
-                            f"Клиент просит отсрочку {days} дн. при лимите {limit} дн. — "
-                            "условия оплаты решает человек"
-                        ),
-                    ),
-                    applied_rules=applied,
-                    deterministic_score=deterministic.score,
-                )
-            big = facts["large_order_rub"]
-            total = facts["order_total_rub"]
-            if big and total is not None and total >= float(big):
-                applied.append("large_order_needs_human")
-                return self._Decision(
-                    result=AnalysisResult(
-                        match_score=None,
-                        recommendation=Recommendation.REVIEW,
-                        reason=(
-                            f"Крупная заявка: {total:.0f} ₽ при пороге {float(big):.0f} ₽"
-                        ),
-                        matched_skills=llm_result.matched_skills,
-                        missing_skills=llm_result.missing_skills,
-                        draft_reply=None,
-                        needs_review=True,
-                        review_reason="Крупная сумма — решает человек: наличие, срок, скидка",
-                    ),
-                    applied_rules=applied,
-                    deterministic_score=deterministic.score,
-                )
 
         # Правило 2 (ТЗ §14.3): соответствие профилю определить не удалось.
         # Только для пакетов, которые вообще сравнивают заявку с профилем исполнителя.
@@ -705,35 +603,6 @@ class AnalysisService:
         )
         self._commit()
         raise BudgetExhausted(message)
-
-    def _empty_call(self) -> dict:
-        """Строка расхода для решения, принятого без модели: нули, а не выдуманные токены."""
-        return {
-            "request_id": None,
-            "tokens_in": None,
-            "tokens_out": None,
-            "cost_rub": None,
-            "price_in_rub_per_1m": None,
-            "price_out_rub_per_1m": None,
-        }
-
-    def _duplicate_of(self, order: Order, pack: PackSpec) -> int | None:
-        """Номер первого такого же обращения внутри окна, если он есть.
-
-        Проверка необязательна для репозитория: у фейков в тестах метода может не быть,
-        и тогда повтор просто не ищется — это не повод падать на живой заявке.
-        """
-        finder = getattr(self.orders, "find_duplicate", None)
-        if finder is None:
-            return None
-        try:
-            hours = self.rules.integer("duplicate_window_hours") or 0
-            if hours <= 0:
-                return None
-            return finder(order, hours)
-        except Exception:  # noqa: BLE001 - поиск повтора не должен ломать разбор
-            logger.warning("поиск повтора не удался", exc_info=True)
-            return None
 
     def _log_llm_call(self, status: str, timer) -> dict:
         """Одна строка журнала на вызов: request_id, model, duration_ms, status, cost_rub.

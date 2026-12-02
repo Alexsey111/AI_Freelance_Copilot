@@ -97,41 +97,7 @@ with st.container(border=True):
     except Exception as exc:  # noqa: BLE001
         st.error(str(exc))
 
-    card = client.order_card(order_id) if latest else None
-    if card and card.get("card"):
-        st.markdown("### Карточка для заказчика")
-        st.caption(
-            "Тот же текст, что уходит в отчёт и в письмо: тип обращения, сумма, срок ответа, "
-            "что делать. Формулировки берутся из пакета правил, а не из кода экрана."
-        )
-        st.code(card["card"], language="text")
-        st.caption(f"пакет: {card.get('pack_id')}")
-
-    # Технический разбор (скор, навыки, черновик) — язык фриланс-пакета. Для «входящих
-    # заявок» он уезжает в свёрнутый блок: иначе на одной карточке два словаря, и заказчик
-    # видит «откликаться» там, где решение — «принять в работу».
-    freelance_pack = not card or card.get("pack_id") == "freelance"
-    if latest and not freelance_pack:
-        with st.expander("Технические детали разбора", expanded=False):
-            render_result(
-                {
-                    "match_score": latest["match_score"],
-                    "recommendation": latest["recommendation"],
-                    "reason": latest["reason"],
-                    "matched_skills": latest["matched_skills"],
-                    "missing_skills": latest["missing_skills"],
-                    "draft_reply": latest["draft_reply"],
-                    "needs_review": latest["needs_review"],
-                    "review_reason": latest["review_reason"],
-                }
-            )
-            st.caption(
-                f"Модель: {latest.get('model')} · версия промпта: {latest.get('prompt_version')} · "
-                f"решение человека: {review_label(latest.get('review_status'))}"
-            )
-            if latest.get("error"):
-                st.error(f"Ошибка при анализе: {latest['error']}")
-    elif latest:
+    if latest:
         render_result(
             {
                 "match_score": latest["match_score"],

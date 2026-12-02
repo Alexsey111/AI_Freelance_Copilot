@@ -20,7 +20,6 @@ from typing import Protocol, runtime_checkable
 from pydantic import ValidationError
 
 from app.config import PROMPTS_DIR
-from app.domain.intake import intake_facts
 from app.domain.llm_contract import (  # noqa: F401  (реэкспорт для адаптеров)
     PROMPT_VERSION,
     RAW_OUTPUT_LIMIT,
@@ -36,31 +35,22 @@ from app.domain.models.profile import Profile
 from app.domain.privacy import mask_order_payload
 
 PROMPT_FILE = "order_analysis.txt"
-
+PROMPT_SYSTEM = (
+    "Ты --- модуль анализа фриланс-заказов в системе AI Freelance Copilot. "
+    "Ты отвечаешь единственным JSON-объектом по заданной схеме, без пояснений и markdown."
+)
+# Один домен — один промпт. Словарь оставлен ради тестов и профилей, где `domain`
+# записан явно: неизвестный домен не ломает прогон, а получает фриланс-промпт.
 PROMPT_DOMAINS: dict[str, tuple[str, str, str]] = {
-    "freelance": (
-        PROMPT_FILE,
-        PROMPT_VERSION,
-        "Ты --- модуль анализа фриланс-заказов в системе AI Freelance Copilot. "
-        "Ты отвечаешь единственным JSON-объектом по заданной схеме, без пояснений и markdown.",
-    ),
-    "intake": (
-        "request_triage.txt",
-        "v1.0-intake",
-        "Ты --- модуль разбора входящих заявок в системе приёма заявок. "
-        "Ты отвечаешь единственным JSON-объектом по заданной схеме, без пояснений и markdown.",
-    ),
+    "freelance": (PROMPT_FILE, PROMPT_VERSION, PROMPT_SYSTEM),
 }
 
 
 def prompt_for_domain(domain: str | None) -> tuple[str, str, str]:
-    """Вернуть (файл, версия, системная строка) для домена профиля.
-
-    Неизвестный или пустой домен не ломает прогон: используется фриланс-промпт,
-    потому что это поведение по умолчанию для профиля без настроек.
-    """
+    """Вернуть (файл, версия, системная строка) промпта для домена профиля."""
     key = (domain or "freelance").strip().lower()
     return PROMPT_DOMAINS.get(key, PROMPT_DOMAINS["freelance"])
+
 
 @runtime_checkable
 class LLMProvider(Protocol):
@@ -99,19 +89,11 @@ def build_order_prompt(
     rules: dict | None = None,
     prompts_dir: Path | None = None,
 ) -> OrderAnalysisPrompt:
-    """Собрать промпт: шаблон + факты о заказе и профиле (без додумывания данных).
-
-    Файл шаблона и системная строка выбираются доменом профиля: у компании
-    (`preferences.domain = "intake"`) вместо «отклика» заявка идёт «в работу»,
-    но схема ответа та же, поэтому правила и БД не меняются.
-    """
+    """Собрать промпт: шаблон + факты о заказе и профиле (без додумывания данных)."""
     domain = (getattr(profile, "preferences", None) or {}).get("domain")
     filename, version, system = prompt_for_domain(domain)
     template = load_prompt_template(prompts_dir, filename)
     prompt_rules: dict = dict(rules or {})
-    if str(domain or "").strip().lower() == "intake":
-        # Числа, которые модель читает нестабильно, считает система и отдаёт фактами.
-        prompt_rules["intake_facts"] = intake_facts(order, profile)
     facts = {
         # Заказ уходит внешнему провайдеру, поэтому в промпт попадает только обезличенная
         # версия (app/domain/privacy.py). Маска ставится здесь, а не в адаптере, чтобы ни один

@@ -37,26 +37,6 @@ class Settings(BaseSettings):
     database_url: str = DEFAULT_DATABASE_URL
     db_echo: bool = False
 
-    # --- Каналы приёма (этап 5) ---
-    # Секрет формы сайта: тело запроса подписывается HMAC-SHA256. Пусто — приём формы выключен,
-    # а не «работает без подписи». Почта задаётся переменными EMAIL_HOST/EMAIL_USER/EMAIL_PASSWORD.
-    form_secret: str = ""
-    email_host: str = ""
-    email_user: str = ""
-    email_password: str = ""
-    email_folder: str = "INBOX"
-
-    # --- Отправка писем (этап 6): отчёт руководителю и алерты ---
-    # SMTP_TLS=1 — STARTTLS на 587; SMTP_SSL=1 — сразу TLS на 465 (тогда SMTP_TLS не нужен).
-    smtp_host: str = ""
-    smtp_port: int = 587
-    smtp_user: str = ""
-    smtp_password: str = ""
-    smtp_from: str = ""
-    smtp_tls: bool = True
-    smtp_ssl: bool = False
-    report_to: str = ""
-
     # --- LLM ---
     llm_provider: str = "mock"  # mock | openai
     llm_model: str = "gpt-4o-mini"
